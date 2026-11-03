@@ -168,7 +168,7 @@ JSON. Нужен файл, который можно отправить пост
 make install        # uv sync --extra dev (Python 3.11+)
 make run            # веб: http://127.0.0.1:8000
 make demo           # headless-прогон в stdout
-make test           # 485 тест
+make test           # 489 тест
 make check          # полный гейт: ruff + mypy + pytest + eval + сверка README
 make help           # все цели
 ```
@@ -304,7 +304,7 @@ src/textnavigator/
   presentation/              api · schemas · templates/
   cli.py · config.py
 scripts/                     eval.py (метрики) · docs_sync.py (гейт README)
-tests/                       485 тест: unit · integration · security
+tests/                       489 тест: unit · integration · security
 docs/                        ASSUMPTIONS · EVAL · fixtures/
 docs/AI_REPORT.md            Краткий отчёт о вайбкодинге (требование задания)
 reports/                     EVAL.md · eval.json (генерируются `make eval`)
@@ -340,7 +340,7 @@ reports/                     EVAL.md · eval.json (генерируются `mak
 предложений, отклонёнными кандидатами и страницей ответов; 6 слоёв метрик
 (27 метрик) и гейт согласованности чисел README; LLM-fallback, подключённый
 к конвейеру, с верификацией цитаты и двумя провайдерами (ollama и DeepSeek);
-487 тестов, включая security-набор; README, реестр допущений, отчёт о
+489 тестов, включая security-набор; README, реестр допущений, отчёт о
 вайбкодинге.
 
 **Сверка с требованиями задания.** Прототип проверен построчно по `reqs.md`
