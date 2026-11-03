@@ -363,3 +363,25 @@ class TestFreeQueryKnowsPenaltyRate:
 def test_unrelated_text_is_not_a_contract(text: str) -> None:
     """Случайный текст не должен превращаться в договор."""
     assert resolve_all([("note.txt", text)], check_date=CHECK_DATE) == []
+
+
+class TestEveryValueHasEvidence:
+    """У каждого значения должно быть основание — включая поставщика.
+
+    Найденный дефект: поставщик извлекался из шапки документа, но без цитаты:
+    в таблице он был единственным значением без проверяемого основания.
+    """
+
+    def test_supplier_has_evidence(self) -> None:
+        resolutions = resolve_all(_learning_docs(), check_date=CHECK_DATE)
+        supplier = resolutions[0].fields[FieldName.SUPPLIER]
+        assert supplier.evidence is not None
+        assert "Поставщик" in supplier.evidence.quote
+
+    def test_supplier_evidence_names_the_source_document(self) -> None:
+        """Основание поставщика указывает на файл, где он назван."""
+        resolutions = resolve_all(_learning_docs(), check_date=CHECK_DATE)
+        supplier = resolutions[0].fields[FieldName.SUPPLIER]
+        assert supplier.evidence is not None
+        assert supplier.evidence.filename
+        assert "Поставщик" in supplier.evidence.quote

@@ -173,6 +173,32 @@ def _with_document(value: FieldValue, document: LoadedDocument) -> FieldValue:
     )
 
 
+def _supplier_evidence(document: LoadedDocument) -> Evidence | None:
+    """Найти пункт, из которого взят поставщик, и вернуть его как основание.
+
+    Поставщик указан в пункте 1.1 («Покупатель: … Поставщик: …»), поэтому
+    основание — тот самый пункт: значение видно и проверяемо, как и остальные.
+
+    Args:
+        document: Загруженный документ.
+
+    Returns:
+        Основание с цитатой пункта либо ``None``, если пункт не найден.
+    """
+    for clause in document.clauses:
+        if "поставщик:" in clause.text.lower():
+            return Evidence(
+                document_id="",
+                filename="",
+                paragraph_index=clause.index,
+                clause_no=clause.clause_no,
+                quote=clause.text.strip(),
+                start=clause.start,
+                end=clause.end,
+            )
+    return None
+
+
 def _with_base_clause(value: FieldValue) -> FieldValue:
     """Запомнить номер пункта базового договора, к которому относится значение.
 
@@ -223,12 +249,15 @@ def _extract_fields(
         fields[FieldName.PENALTY_RATE] = _with_base_clause(_with_document(penalty, document))
 
     if document.meta.supplier:
-        fields[FieldName.SUPPLIER] = FieldValue(
-            field=FieldName.SUPPLIER,
-            value=document.meta.supplier,
-            display=document.meta.supplier,
-            status=FieldStatus.ACCEPTED,
-            evidence=None,
+        fields[FieldName.SUPPLIER] = _with_document(
+            FieldValue(
+                field=FieldName.SUPPLIER,
+                value=document.meta.supplier,
+                display=document.meta.supplier,
+                status=FieldStatus.ACCEPTED,
+                evidence=_supplier_evidence(document),
+            ),
+            document,
         )
 
     if llm_client is not None and llm_client.enabled:
