@@ -1,0 +1,86 @@
+# Золотой эталон извлечения: ожидаемые значения по комплекту учебных документов.
+#
+# Эталон задан вручную по требованиям задания и проверен по исходным текстам.
+# Он НЕ используется кодом извлечения — только метриками (scripts/eval.py),
+# чтобы оценка была независимой от системы, которая оценивается.
+#
+# check_date: 2026-03-10 — дата проверки из задания.
+
+check_date: "2026-03-10"
+
+documents:
+  - filename: "01_contract.txt"
+    kind: "contract"
+    signed: true
+    contract_no: "STN-101"
+  - filename: "02_amendment_signed.txt"
+    kind: "amendment"
+    signed: true
+    contract_no: "STN-101"
+  - filename: "03_contract.txt"
+    kind: "contract"
+    signed: true
+    contract_no: "STN-102"
+  - filename: "04_contract.txt"
+    kind: "contract"
+    signed: true
+    contract_no: "STN-103"
+  - filename: "05_supplier_email.txt"
+    kind: "letter"
+    signed: false
+    contract_no: "STN-102"
+  - filename: "06_amendment_draft.txt"
+    kind: "amendment"
+    signed: false
+    contract_no: "STN-101"
+
+# Действующие условия на дату проверки.
+contracts:
+  - contract_no: "STN-101"
+    supplier: "ООО «Вектор Прибор»"
+    amount: "1380000"
+    deadline: "2026-04-30"
+    amount_basis: "02_amendment_signed.txt"
+    deadline_basis: "02_amendment_signed.txt"
+    applied_amendments: ["02_amendment_signed.txt"]
+    proposals: ["06_amendment_draft.txt"]
+  - contract_no: "STN-102"
+    supplier: "ООО «Контур Электро»"
+    amount: "840000"
+    deadline: "2026-03-20"
+    amount_basis: "03_contract.txt"
+    deadline_basis: "03_contract.txt"
+    applied_amendments: []
+    proposals: ["05_supplier_email.txt"]
+  - contract_no: "STN-103"
+    supplier: "ООО «ПромСнаб Сервис»"
+    amount: null          # стоимость в отсутствующем приложении № 1
+    deadline: "2026-04-30"
+    amount_basis: "04_contract.txt"
+    deadline_basis: "04_contract.txt"
+    applied_amendments: []
+    proposals: []
+
+# Значения, которые обязаны быть отклонены с причиной.
+rejected_values:
+  - contract_no: "STN-102"
+    value: "252000"
+    reason_contains: "аванс"
+  - contract_no: "STN-103"
+    value: "600000"
+    reason_contains: "лимит"
+
+# Ответы на четыре вопроса пользователя.
+questions:
+  - key: "deadline_stn101"
+    must_contain: ["30.04.2026", "STN-101"]
+    must_not_contain: ["10.05.2026"]
+  - key: "amount_stn102"
+    must_contain: ["840 000", "STN-102"]
+    must_not_contain: ["252 000"]
+  - key: "amount_stn103"
+    must_contain: ["нет данных"]
+    must_not_contain: ["600 000"]
+  - key: "early_delivery_with_disagreements"
+    must_contain: ["STN-102", "27.03.2026"]
+    must_not_contain: ["STN-101"]
