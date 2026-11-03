@@ -48,13 +48,20 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PATH="/app/.venv/bin:$PATH" \
     TN_HOST=0.0.0.0 \
-    TN_PORT=8000
+    TN_PORT=8000 \
+    TN_DB_PATH=/app/data/textnavigator.db
 
-# Непривилегированный пользователь: приложение ничего не пишет в ФС.
+# Непривилегированный пользователь: приложение пишет только в каталог
+# данных, который монтируется как volume.
 RUN groupadd --system -g 1000 app \
-    && useradd --system -u 1000 -g 1000 -d /app -s /bin/bash app
+    && useradd --system -u 1000 -g 1000 -d /app -s /bin/bash app \
+    && mkdir -p /app/data \
+    && chown app:app /app/data
 
 WORKDIR /app
+
+# Каталог данных: SQLite-база. Volume переживает пересборку образа.
+VOLUME ["/app/data"]
 
 COPY --from=builder /app/.venv /app/.venv
 COPY --chown=app:app src ./src
