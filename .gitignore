@@ -1,0 +1,37 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+
+# Venv / uv
+.venv/
+.uv/
+
+# Кэши инструментов
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Секреты и локальное окружение
+.env
+.env.*
+!.env.example
+
+# Локальные данные и базы
+data/
+*.sqlite3
+*.db
+uploads/
+
+# Отчёты eval генерируются: `make eval`
+reports/*.json
+reports/*.md
+
+# Прочее
+.DS_Store
+.idea/
+.vscode/
