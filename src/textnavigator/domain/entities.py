@@ -253,6 +253,7 @@ class DocumentRole(StrEnum):
     NEEDS_REVIEW = "needs_review"
     UNLINKED = "unlinked"
     UNRECOGNIZED = "unrecognized"
+    MISSING_BASE = "missing_base"
 
     @property
     def title_ru(self) -> str:
@@ -264,6 +265,7 @@ class DocumentRole(StrEnum):
             DocumentRole.NEEDS_REVIEW: "требует проверки",
             DocumentRole.UNLINKED: "не связан с договором",
             DocumentRole.UNRECOGNIZED: "не распознан",
+            DocumentRole.MISSING_BASE: "договор не в комплекте",
         }[self]
 
 
@@ -303,11 +305,15 @@ class Analysis:
     Атрибуты:
         resolutions: Итоги по договорам (строки таблицы).
         documents: Отчёт по каждому загруженному документу.
+        proposals: Все предложения по комплекту — включая те, у которых нет
+            базового договора (такие договоры не дают строки таблицы, но
+            предложение всё равно нужно показать пользователю).
         check_date: Дата проверки.
     """
 
     resolutions: list[Resolution] = field(default_factory=list)
     documents: list[DocumentReport] = field(default_factory=list)
+    proposals: list[Proposal] = field(default_factory=list)
     check_date: date | None = None
 
 

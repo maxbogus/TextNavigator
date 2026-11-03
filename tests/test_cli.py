@@ -34,13 +34,23 @@ class TestMain:
         assert code == 0
 
     def test_json_output_is_valid(self, capsys: object) -> None:
+        """JSON содержит договоры, реестр документов и предложения.
+
+        Формат — объект: раньше он был списком договоров, из-за чего
+        реестр документов в JSON терялся.
+        """
         import json
 
         main(["run", str(DOCS), "--check-date", "2026-03-10", "--json"])
         captured = capsys.readouterr()  # type: ignore[attr-defined]
         payload = json.loads(captured.out)
-        assert len(payload) == 3
-        assert {row["contract_no"] for row in payload} == {"STN-101", "STN-102", "STN-103"}
+        assert {row["contract_no"] for row in payload["contracts"]} == {
+            "STN-101",
+            "STN-102",
+            "STN-103",
+        }
+        assert len(payload["documents"]) == 6
+        assert len(payload["proposals"]) == 2
 
     def test_missing_folder_returns_error(self) -> None:
         assert main(["run", "/tmp/no-such-folder-xyz"]) == 2
@@ -67,3 +77,62 @@ class TestDocumentRegistryOutput:
         main(["run", str(DOCS), "--check-date", "2026-03-10"])
         captured = capsys.readouterr()  # type: ignore[attr-defined]
         assert "не применено" in captured.out
+
+
+class TestPartialFolder:
+    """Каталог без базовых договоров — не ошибка, а разбор с объяснением.
+
+    Регрессия: CLI печатал «Не найдено ни одного договора» и возвращал код 1,
+    хотя все загруженные файлы были обработаны и попали в реестр.
+    """
+
+    def test_exit_code_is_zero_without_base_contracts(self, tmp_path: Path, capsys: object) -> None:
+        """Код возврата 0: разбор успешен, базовых договоров просто нет."""
+        for name in ("02_amendment_signed.txt", "05_supplier_email.txt"):
+            (tmp_path / name).write_bytes((DOCS / name).read_bytes())
+        code = main(["run", str(tmp_path), "--check-date", "2026-03-10"])
+        assert code == 0
+
+    def test_registry_printed_without_base_contracts(self, tmp_path: Path, capsys: object) -> None:
+        """Реестр печатается, даже когда нет ни одного договора."""
+        for name in ("02_amendment_signed.txt", "05_supplier_email.txt"):
+            (tmp_path / name).write_bytes((DOCS / name).read_bytes())
+        main(["run", str(tmp_path), "--check-date", "2026-03-10"])
+        captured = capsys.readouterr()  # type: ignore[attr-defined]
+        assert "02_amendment_signed.txt" in captured.out
+        assert "05_supplier_email.txt" in captured.out
+
+    def test_no_false_claim_that_nothing_found(self, tmp_path: Path, capsys: object) -> None:
+        """CLI не говорит «не найдено ни одного договора», если файлы были."""
+        for name in ("02_amendment_signed.txt", "05_supplier_email.txt"):
+            (tmp_path / name).write_bytes((DOCS / name).read_bytes())
+        main(["run", str(tmp_path), "--check-date", "2026-03-10"])
+        captured = capsys.readouterr()  # type: ignore[attr-defined]
+        assert "Не найдено ни одного договора" not in captured.out
+
+    def test_explains_missing_base_contract(self, tmp_path: Path, capsys: object) -> None:
+        """Названа причина, по которой условия не вычислены."""
+        for name in ("02_amendment_signed.txt", "05_supplier_email.txt"):
+            (tmp_path / name).write_bytes((DOCS / name).read_bytes())
+        main(["run", str(tmp_path), "--check-date", "2026-03-10"])
+        captured = capsys.readouterr()  # type: ignore[attr-defined]
+        assert "нет базового договора" in captured.out
+
+    def test_json_contains_documents_registry(self, tmp_path: Path, capsys: object) -> None:
+        """JSON содержит реестр документов, а не только договоры."""
+        import json
+
+        for name in ("02_amendment_signed.txt", "05_supplier_email.txt"):
+            (tmp_path / name).write_bytes((DOCS / name).read_bytes())
+        main(["run", str(tmp_path), "--check-date", "2026-03-10", "--json"])
+        captured = capsys.readouterr()  # type: ignore[attr-defined]
+        payload = json.loads(captured.out)
+        assert "documents" in payload
+        assert {d["filename"] for d in payload["documents"]} == {
+            "02_amendment_signed.txt",
+            "05_supplier_email.txt",
+        }
+
+    def test_empty_folder_returns_error(self, tmp_path: Path) -> None:
+        """В каталоге нет ни одного файла — это ошибка (код 1)."""
+        assert main(["run", str(tmp_path), "--check-date", "2026-03-10"]) == 1

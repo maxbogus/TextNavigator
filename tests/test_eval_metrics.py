@@ -118,3 +118,42 @@ class TestNoLostDocumentsMetric:
         broken = eval_module.Metrics()  # type: ignore[attr-defined]
         eval_module._m3_status(broken, documents, gold)  # type: ignore[attr-defined]
         assert broken.values["M3.5 Документы без потерь"] < 1.0
+
+
+class TestPartialRegistryMetric:
+    """M3.6: реестр виден даже тогда, когда базовых договоров нет.
+
+    Регрессия: при загрузке частичного комплекта страница прятала реестр
+    целиком — метрика обязана ловить именно этот случай.
+    """
+
+    def test_metric_is_one_for_partial_upload(self, eval_module: object) -> None:
+        """Частичный комплект: все документы попали в реестр."""
+        metrics = eval_module.Metrics()  # type: ignore[attr-defined]
+        gold = eval_module._load_gold(eval_module.GOLD_PATH)  # type: ignore[attr-defined]
+        documents = eval_module._load_documents(REPO / "docs")  # type: ignore[attr-defined]
+        partial = [item for item in documents if item[0] != "01_contract.txt"]
+
+        eval_module._m3_status(metrics, partial, gold)  # type: ignore[attr-defined]
+        value = metrics.values["M3.6 Реестр виден при частичном комплекте"]
+        assert value == 1.0
+
+    def test_metric_drops_when_registry_hidden(
+        self, eval_module: object, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Если реестр не доходит до интерфейса — метрика падает."""
+        metrics = eval_module.Metrics()  # type: ignore[attr-defined]
+        gold = eval_module._load_gold(eval_module.GOLD_PATH)  # type: ignore[attr-defined]
+        documents = eval_module._load_documents(REPO / "docs")  # type: ignore[attr-defined]
+        partial = [item for item in documents if item[0] != "01_contract.txt"]
+
+        original = eval_module.analyze_all  # type: ignore[attr-defined]
+
+        def _no_reports(*args: object, **kwargs: object) -> object:
+            analysis = original(*args, **kwargs)  # type: ignore[arg-type]
+            analysis.documents = []
+            return analysis
+
+        monkeypatch.setattr(eval_module, "analyze_all", _no_reports)
+        eval_module._m3_status(metrics, partial, gold)  # type: ignore[attr-defined]
+        assert metrics.values["M3.6 Реестр виден при частичном комплекте"] < 1.0

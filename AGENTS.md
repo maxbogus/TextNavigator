@@ -45,7 +45,7 @@ src/textnavigator/
 scripts/
   eval.py                     6 слоёв метрик -> reports/EVAL.md + reports/eval.json
   docs_sync.py                Гейт: числа README == отчёт по метрикам
-tests/                        334 теста (unit / integration / security)
+tests/                        358 тестов (unit / integration / security)
 docs/
   ASSUMPTIONS.md              Реестр допущений A-01…
   AI_REPORT.md                Отчёт о вайбкодинге

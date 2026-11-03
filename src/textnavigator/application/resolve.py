@@ -539,7 +539,7 @@ def analyze_all(
 
     bases: dict[str, LoadedDocument] = {}
     amendments: dict[str, list[LoadedDocument]] = {}
-    proposals: dict[str, list[LoadedDocument]] = {}
+    proposal_docs: dict[str, list[LoadedDocument]] = {}
     unlinked: list[LoadedDocument] = []
 
     for document in loaded:
@@ -551,35 +551,49 @@ def analyze_all(
         elif meta.kind is DocumentKind.AMENDMENT:
             amendments.setdefault(meta.contract_no, []).append(document)
         else:
-            proposals.setdefault(meta.contract_no, []).append(document)
+            proposal_docs.setdefault(meta.contract_no, []).append(document)
 
     resolutions: list[Resolution] = []
     reports: list[DocumentReport] = []
+    orphan_proposals: list[Proposal] = []
 
     # Важно: перебираем **все** номера договоров, а не только те, у кого есть
     # базовый договор. Иначе ДС или письмо без базового договора выпали бы
     # из реестра молча — ровно та потеря, ради устранения которой реестр и
     # строится.
-    all_contracts = sorted(set(bases) | set(amendments) | set(proposals))
+    all_contracts = sorted(set(bases) | set(amendments) | set(proposal_docs))
 
     for contract_no in all_contracts:
         base = bases.get(contract_no)
         if base is None:
             # Документы относятся к договору, которого в комплекте нет.
-            for document in amendments.get(contract_no, []) + proposals.get(contract_no, []):
+            # Номер договора в тексте есть, поэтому документ связан с
+            # договором — отсутствует именно базовый договор. Роль зависит
+            # от природы документа: предложение остаётся предложением,
+            # а подписанное ДС без базы — отдельная роль.
+            missing_base_reason = f"в загруженном комплекте нет базового договора {contract_no}"
+            for document in amendments.get(contract_no, []) + proposal_docs.get(contract_no, []):
                 applicability, reason = _amendment_applicability(document, check_date)
                 if applicability is Applicability.NEEDS_REVIEW:
                     role = DocumentRole.NEEDS_REVIEW
                     detail = (
                         f"требует проверки по {contract_no}: условия не применены автоматически"
                     )
-                    report_reason = f"не применено: {reason}"
+                    report_reason = f"не применено: {reason}; {missing_base_reason}"
+                elif applicability is Applicability.DOES_NOT_APPLY:
+                    role = DocumentRole.PROPOSAL
+                    detail = f"предложение по {contract_no}: показано отдельно, условия не изменены"
+                    # Proposal.reason хранит причину без префикса «не применено:» —
+                    # префикс добавляет презентация. Так ветки не расходятся.
+                    proposal_reason = f"{reason}; {missing_base_reason}"
+                    report_reason = f"не применено: {proposal_reason}"
+                    # Предложение показывается пользователю, даже когда строки
+                    # таблицы по этому договору нет.
+                    orphan_proposals.append(_proposal_from(document, proposal_reason))
                 else:
-                    role = DocumentRole.UNLINKED
+                    role = DocumentRole.MISSING_BASE
                     detail = f"договор {contract_no} отсутствует в комплекте — условия не вычислены"
-                    report_reason = (
-                        f"не применено: в загруженном комплекте нет базового договора {contract_no}"
-                    )
+                    report_reason = f"не применено: {missing_base_reason}; {reason}"
                 reports.append(
                     _build_report(
                         document,
@@ -595,7 +609,7 @@ def analyze_all(
             contract_no=contract_no,
             base=base,
             amendments=amendments.get(contract_no, []),
-            proposals=proposals.get(contract_no, []),
+            proposals=proposal_docs.get(contract_no, []),
             check_date=check_date,
             llm_client=llm_client,
         )
@@ -648,7 +662,7 @@ def analyze_all(
                     )
                 )
 
-        for document in proposals.get(contract_no, []):
+        for document in proposal_docs.get(contract_no, []):
             applicability, reason = _amendment_applicability(document, check_date)
             reports.append(
                 _build_report(
@@ -686,7 +700,15 @@ def analyze_all(
     order = {filename: index for index, filename in enumerate(dict(documents))}
     reports.sort(key=lambda report: order.get(report.filename, len(order)))
 
-    return Analysis(resolutions=resolutions, documents=reports, check_date=check_date)
+    all_proposals = [proposal for item in resolutions for proposal in item.proposals]
+    all_proposals.extend(orphan_proposals)
+
+    return Analysis(
+        resolutions=resolutions,
+        documents=reports,
+        proposals=all_proposals,
+        check_date=check_date,
+    )
 
 
 def _find_loaded(loaded: list[LoadedDocument], filename: str) -> LoadedDocument:

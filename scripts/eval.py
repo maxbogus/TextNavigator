@@ -330,6 +330,22 @@ def _m3_status(metrics: Metrics, documents: list[tuple[str, str]], gold: dict[st
         note="доля загруженных документов, для которых есть явный отчёт о обработке",
     )
 
+    # M3.6: реестр должен быть виден и тогда, когда базовых договоров нет.
+    # Проверяется на урезанном комплекте: без базы строк таблицы не будет,
+    # и реестр — единственное, что показывает пользователю судьбу файлов.
+    partial = [item for item in documents if item[0] != "01_contract.txt"]
+    partial_analysis = analyze_all(partial, check_date=date(2026, 3, 10))
+    partial_reported = {report.filename for report in partial_analysis.documents}
+    partial_uploaded = {filename for filename, _ in partial}
+    partial_lost = partial_uploaded - partial_reported
+    metrics.add(
+        "M3. Работа со статусом",
+        "M3.6 Реестр виден при частичном комплекте",
+        1.0 - len(partial_lost) / len(partial_uploaded) if partial_uploaded else 1.0,
+        1.0,
+        note="доля документов с явным отчётом, когда в комплекте нет базовых договоров",
+    )
+
     false_apply = 0
     applied_total = 0
     proposal_recall = 0

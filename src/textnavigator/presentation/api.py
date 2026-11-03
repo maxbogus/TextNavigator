@@ -295,16 +295,17 @@ def _page_context(state: AppState) -> dict[str, Any]:
         Словарь переменных шаблона.
     """
     rows = _table_rows(state.resolutions)
+    # Предложения берём из Analysis, а не только из resolutions: предложение
+    # по договору, которого нет в комплекте, всё равно нужно показать.
     proposals = [
         {
-            "contract_no": resolution.contract_no,
+            "contract_no": proposal.contract_no,
             "filename": proposal.filename,
             "description": proposal.description,
             "reason": proposal.reason,
             "quote": proposal.evidence.quote if proposal.evidence else None,
         }
-        for resolution in state.resolutions
-        for proposal in resolution.proposals
+        for proposal in state.analysis.proposals
     ]
     reports = _document_reports(state.analysis)
     return {
@@ -313,7 +314,11 @@ def _page_context(state: AppState) -> dict[str, Any]:
         "reports": reports,
         "check_date": state.check_date,
         "documents": sorted(state.documents),
-        "has_data": bool(state.resolutions),
+        # has_data — «есть что показать»: загруженные документы. Раньше флаг
+        # считался по договорам, и при комплекте без базовых договоров
+        # страница прятала реестр целиком.
+        "has_data": bool(state.documents),
+        "has_contracts": bool(state.resolutions),
         "document_count": len(state.documents),
         "processed_count": len(reports),
         "contract_count": len(state.resolutions),
@@ -454,6 +459,16 @@ def create_app() -> FastAPI:
             check_date=parsed_date,
             rows=_table_rows(state.resolutions),
             document_reports=_document_reports(state.analysis),
+            proposals=[
+                ProposalOut(
+                    filename=proposal.filename,
+                    description=proposal.description,
+                    applicability=proposal.applicability,
+                    reason=proposal.reason,
+                    evidence=_evidence_out(proposal.evidence),
+                )
+                for proposal in state.analysis.proposals
+            ],
         )
 
     @application.post("/upload", response_class=HTMLResponse)

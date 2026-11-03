@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
@@ -29,6 +30,37 @@ def client() -> TestClient:
 
 def _files() -> list[tuple[str, tuple[str, bytes, str]]]:
     return [("files", (name, (DOCS / name).read_bytes(), "text/plain")) for name in DOC_NAMES]
+
+
+#: Комплект без базовых договоров: только ДС, письмо и проект ДС.
+PARTIAL_NAMES = [
+    "02_amendment_signed.txt",
+    "05_supplier_email.txt",
+    "06_amendment_draft.txt",
+]
+
+
+def _partial_files() -> list[tuple[str, tuple[str, bytes, str]]]:
+    return [("files", (name, (DOCS / name).read_bytes(), "text/plain")) for name in PARTIAL_NAMES]
+
+
+def _counter(text: str, label: str) -> str:
+    """Значение счётчика на странице по его подписи.
+
+    Args:
+        text: HTML страницы.
+        label: Подпись счётчика.
+
+    Returns:
+        Текстовое значение счётчика.
+    """
+    match = re.search(
+        r'<span class="summary-value">([^<]*)</span>\s*'
+        r'<span class="summary-label">' + re.escape(label) + r"</span>",
+        text,
+    )
+    assert match is not None, f"счётчик {label!r} не найден на странице"
+    return match.group(1)
 
 
 class TestTableEvidence:
@@ -217,3 +249,64 @@ class TestReviewBlock:
         text = client.get("/").text
         marker = "не удалось установить дату вступления в силу"
         assert text.count(marker) == 1, f"причина продублирована: {text.count(marker)} раз"
+
+
+class TestPartialUpload:
+    """Частичный комплект: базовых договоров нет, но реестр обязан быть виден.
+
+    Регрессия: ``has_data`` считался по числу договоров, поэтому при загрузке
+    одних допсоглашений и письма страница показывала «Документы не загружены»
+    вместо реестра — хотя все три файла были обработаны.
+    """
+
+    def test_registry_visible_without_base_contracts(self, client: TestClient) -> None:
+        """Каждый загруженный файл виден, даже если нет ни одного договора."""
+        client.post("/api/upload", files=_partial_files())
+        text = client.get("/").text
+        for name in PARTIAL_NAMES:
+            assert name in text, f"файл {name} не показан в интерфейсе"
+
+    def test_page_does_not_claim_documents_not_loaded(self, client: TestClient) -> None:
+        """Страница не говорит «документы не загружены», когда они загружены."""
+        client.post("/api/upload", files=_partial_files())
+        text = client.get("/").text
+        assert "Документы не загружены" not in text
+
+    def test_counters_distinguish_documents_and_contracts(self, client: TestClient) -> None:
+        """Счётчики показывают 3 документа и 0 строк таблицы."""
+        client.post("/api/upload", files=_partial_files())
+        text = client.get("/").text
+        assert _counter(text, "Обработано документов") == "3"
+        assert _counter(text, "Строк в таблице (договоров)") == "0"
+
+    def test_proposal_counter_counts_proposals_without_base(self, client: TestClient) -> None:
+        """Письмо и проект остаются предложениями, даже без базового договора."""
+        client.post("/api/upload", files=_partial_files())
+        text = client.get("/").text
+        assert _counter(text, "Несогласованных предложений") == "2"
+
+    def test_page_explains_missing_base_contract(self, client: TestClient) -> None:
+        """Названа причина, по которой условия не вычислены."""
+        client.post("/api/upload", files=_partial_files())
+        text = client.get("/").text
+        assert "нет базового договора STN-101" in text
+
+    def test_page_shows_empty_contracts_notice(self, client: TestClient) -> None:
+        """Вместо таблицы договоров — объяснение, что базовых договоров нет."""
+        client.post("/api/upload", files=_partial_files())
+        text = client.get("/").text
+        assert "Базовые договоры не найдены" in text
+
+    def test_api_still_returns_all_document_reports(self, client: TestClient) -> None:
+        """API не теряет ни одного документа — потерь нет и в JSON."""
+        client.post("/api/upload", files=_partial_files())
+        payload = client.get("/api/documents").json()
+        assert {row["filename"] for row in payload} == set(PARTIAL_NAMES)
+
+    def test_api_returns_proposals_without_base_contract(self, client: TestClient) -> None:
+        """Предложения видны в ответе загрузки даже без базового договора."""
+        payload = client.post("/api/upload", files=_partial_files()).json()
+        assert {p["filename"] for p in payload["proposals"]} == {
+            "05_supplier_email.txt",
+            "06_amendment_draft.txt",
+        }

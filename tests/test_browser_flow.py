@@ -37,6 +37,18 @@ def _files() -> list[tuple[str, tuple[str, bytes, str]]]:
     return [("files", (name, (DOCS / name).read_bytes(), "text/plain")) for name in DOC_NAMES]
 
 
+#: Комплект без базовых договоров: только ДС, письмо и проект ДС.
+PARTIAL_NAMES = [
+    "02_amendment_signed.txt",
+    "05_supplier_email.txt",
+    "06_amendment_draft.txt",
+]
+
+
+def _partial_files() -> list[tuple[str, tuple[str, bytes, str]]]:
+    return [("files", (name, (DOCS / name).read_bytes(), "text/plain")) for name in PARTIAL_NAMES]
+
+
 class TestBrowserForm:
     def test_form_post_returns_html_table(self, client: TestClient) -> None:
         """Отправка формы браузером приводит к странице с таблицей.
@@ -145,3 +157,28 @@ class TestBrowserDocumentRegistry:
         """Форма показывает число обработанных документов."""
         response = client.post("/upload", files=_files())
         assert "Обработано документов" in response.text
+
+
+class TestBrowserPartialUpload:
+    """Браузер после загрузки частичного комплекта видит реестр, а не пустоту.
+
+    Регрессия: страница прятала весь блок с реестром, если в комплекте не
+    было базовых договоров — пользователь получал «Документы не загружены».
+    """
+
+    def test_form_post_shows_registry_without_base_contracts(self, client: TestClient) -> None:
+        """После отправки формы видны все загруженные файлы."""
+        response = client.post("/upload", files=_partial_files())
+        assert response.status_code == 200
+        for name in PARTIAL_NAMES:
+            assert name in response.text, f"файл {name} не показан после отправки формы"
+
+    def test_form_post_does_not_show_empty_notice(self, client: TestClient) -> None:
+        """Загруженные документы не объявляются не загруженными."""
+        response = client.post("/upload", files=_partial_files())
+        assert "Документы не загружены" not in response.text
+
+    def test_form_post_explains_missing_base(self, client: TestClient) -> None:
+        """Пользователю сказано, чего именно не хватает в комплекте."""
+        response = client.post("/upload", files=_partial_files())
+        assert "Базовые договоры не найдены" in response.text

@@ -149,3 +149,55 @@ class TestAmbiguousDocument:
         assert report.role is DocumentRole.NEEDS_REVIEW
         assert report.linked_contract_no == "STN-101"
         assert report.reason is not None
+
+
+class TestDocumentWithoutBaseContract:
+    """Документ, чей базовый договор отсутствует в комплекте.
+
+    Регрессия: такие документы получали роль «не связан с договором», хотя
+    номер договора в тексте есть — отсутствует именно базовый договор.
+    """
+
+    def test_signed_amendment_without_base_is_marked_missing_base(self) -> None:
+        """Подписанное ДС без базы — отдельная роль, а не «не связан»."""
+        text = (DOCS / "02_amendment_signed.txt").read_text(encoding="utf-8")
+        analysis = analyze_all([("02_amendment_signed.txt", text)], check_date=CHECK_DATE)
+        report = analysis.documents[0]
+        assert report.role is DocumentRole.MISSING_BASE
+        assert report.linked_contract_no == "STN-101"
+        assert report.reason is not None
+        assert "нет базового договора STN-101" in report.reason
+
+    def test_email_without_base_stays_proposal(self) -> None:
+        """Письмо остаётся предложением, но причина дополнена отсутствием базы."""
+        text = (DOCS / "05_supplier_email.txt").read_text(encoding="utf-8")
+        analysis = analyze_all([("05_supplier_email.txt", text)], check_date=CHECK_DATE)
+        report = analysis.documents[0]
+        assert report.role is DocumentRole.PROPOSAL
+        assert report.reason is not None
+        assert "нет базового договора STN-102" in report.reason
+
+    def test_draft_without_base_stays_proposal(self) -> None:
+        """Проект ДС без базы — предложение с явной причиной."""
+        text = (DOCS / "06_amendment_draft.txt").read_text(encoding="utf-8")
+        analysis = analyze_all([("06_amendment_draft.txt", text)], check_date=CHECK_DATE)
+        report = analysis.documents[0]
+        assert report.role is DocumentRole.PROPOSAL
+        assert report.reason is not None
+        assert "нет базового договора STN-101" in report.reason
+
+    def test_proposals_are_available_without_base_contract(self) -> None:
+        """Предложения видны в API даже без базового договора."""
+        from textnavigator.presentation.api import AppState, _page_context
+
+        state = AppState()
+        documents = [
+            ("05_supplier_email.txt", (DOCS / "05_supplier_email.txt").read_text(encoding="utf-8")),
+        ]
+        state.load(documents, CHECK_DATE)
+        context = _page_context(state)
+        assert {p["filename"] for p in context["proposals"]} == {"05_supplier_email.txt"}
+
+    def test_missing_base_role_has_russian_title(self) -> None:
+        """У новой роли есть человекочитаемое название."""
+        assert DocumentRole.MISSING_BASE.title_ru == "договор не в комплекте"

@@ -218,6 +218,9 @@ class UploadResult(BaseModel):
         contracts: Сколько договоров найдено.
         check_date: Дата проверки.
         rows: Строки таблицы.
+        document_reports: Отчёт по каждому загруженному файлу.
+        proposals: Несогласованные предложения по всему комплекту — включая
+            те, у которых нет базового договора.
     """
 
     documents: int
@@ -225,3 +228,4 @@ class UploadResult(BaseModel):
     check_date: date
     rows: list[TableRow]
     document_reports: list[DocumentReportOut] = Field(default_factory=list)
+    proposals: list[ProposalOut] = Field(default_factory=list)

@@ -129,26 +129,24 @@ def _format_registry(analysis: Analysis) -> str:
     return "".join(lines)
 
 
-def _format_proposals(resolutions: list[Any]) -> str:
+def _format_proposals(proposals: list[Any]) -> str:
     """Отрисовать несогласованные предложения.
 
     Args:
-        resolutions: Итоги по договорам.
+        proposals: Несогласованные предложения по всему комплекту.
 
     Returns:
         Текст для stdout.
     """
     blocks: list[str] = []
-    for resolution in resolutions:
-        if not resolution.proposals:
-            continue
-        blocks.append(f"Договор {resolution.contract_no}:\n")
-        for proposal in resolution.proposals:
-            blocks.append(f"  • {proposal.description} — {proposal.filename}\n")
-            blocks.append(f"    не применено: {proposal.reason}\n")
-            if proposal.evidence:
-                blocks.append(f"    основание: {proposal.evidence.label}\n")
-                blocks.append(f"    «{proposal.evidence.quote[:160]}»\n")
+    for proposal in proposals:
+        contract = proposal.contract_no or "—"
+        blocks.append(f"Договор {contract}:\n")
+        blocks.append(f"  • {proposal.description} — {proposal.filename}\n")
+        blocks.append(f"    не применено: {proposal.reason}\n")
+        if proposal.evidence:
+            blocks.append(f"    основание: {proposal.evidence.label}\n")
+            blocks.append(f"    «{proposal.evidence.quote[:160]}»\n")
     if not blocks:
         return "Несогласованных предложений не найдено.\n"
     return "\n".join(blocks)
@@ -169,6 +167,67 @@ def _format_answers(resolutions: list[Any]) -> str:
         lines.append(f"Ответ: {answer.text}\n")
         lines.append("\n")
     return "".join(lines)
+
+
+def _contract_json(resolution: Any) -> dict[str, Any]:
+    """Сериализовать итог по договору для JSON-вывода.
+
+    Args:
+        resolution: Итог по договору.
+
+    Returns:
+        Словарь с полями договора.
+    """
+    amount = resolution.fields.get(FieldName.AMOUNT)
+    deadline = resolution.fields.get(FieldName.DELIVERY_DEADLINE)
+    return {
+        "contract_no": resolution.contract_no,
+        "supplier": resolution.supplier,
+        "amount": amount.display if amount else None,
+        "deadline": deadline.display if deadline else None,
+        "basis": amount.evidence.filename if amount and amount.evidence else None,
+        "proposals": [_proposal_json(item) for item in resolution.proposals],
+    }
+
+
+def _document_json(report: Any) -> dict[str, Any]:
+    """Сериализовать отчёт по документу для JSON-вывода.
+
+    Args:
+        report: Отчёт по загруженному документу.
+
+    Returns:
+        Словарь с ролью документа и причиной.
+    """
+    return {
+        "filename": report.filename,
+        "kind": report.kind.value,
+        "signed": report.signed,
+        "contract_no": report.contract_no,
+        "role": report.role.value,
+        "role_title": report.role.title_ru,
+        "linked_contract_no": report.linked_contract_no,
+        "detail": report.detail,
+        "reason": report.reason,
+        "notes": list(report.notes),
+    }
+
+
+def _proposal_json(proposal: Any) -> dict[str, Any]:
+    """Сериализовать предложение для JSON-вывода.
+
+    Args:
+        proposal: Несогласованное предложение.
+
+    Returns:
+        Словарь с описанием предложения и причиной неприменения.
+    """
+    return {
+        "contract_no": proposal.contract_no,
+        "filename": proposal.filename,
+        "description": proposal.description,
+        "reason": proposal.reason,
+    }
 
 
 def _parse_date(raw: str) -> date:
@@ -249,62 +308,45 @@ def main(argv: list[str] | None = None) -> int:
             return 2
 
         llm_client = build_llm_client(settings)
-        resolutions = run_folder(folder, check_date, llm_client)
-        if not resolutions:
-            print("Не найдено ни одного договора.", file=sys.stderr)
+        analysis = analyze_folder(folder, check_date, llm_client)
+        resolutions = analysis.resolutions
+
+        # Разбор успешен, даже если базовых договоров в комплекте нет: все
+        # загруженные файлы обработаны и попали в реестр. Ошибка — только
+        # когда в каталоге нет ни одного документа.
+        if not analysis.documents:
+            print("В каталоге нет ни одного TXT-документа.", file=sys.stderr)
             return 1
 
         if args.json:
-            payload = [
-                {
-                    "contract_no": resolution.contract_no,
-                    "supplier": resolution.supplier,
-                    "amount": (
-                        resolution.fields[FieldName.AMOUNT].display
-                        if FieldName.AMOUNT in resolution.fields
-                        else None
-                    ),
-                    "deadline": (
-                        resolution.fields[FieldName.DELIVERY_DEADLINE].display
-                        if FieldName.DELIVERY_DEADLINE in resolution.fields
-                        else None
-                    ),
-                    "basis": (
-                        resolution.fields[FieldName.AMOUNT].evidence.filename
-                        if FieldName.AMOUNT in resolution.fields
-                        and resolution.fields[FieldName.AMOUNT].evidence
-                        else None
-                    ),
-                    "proposals": [
-                        {
-                            "filename": proposal.filename,
-                            "description": proposal.description,
-                            "reason": proposal.reason,
-                        }
-                        for proposal in resolution.proposals
-                    ],
-                }
-                for resolution in resolutions
-            ]
+            payload = {
+                "check_date": check_date.isoformat(),
+                "documents": [_document_json(item) for item in analysis.documents],
+                "contracts": [_contract_json(item) for item in resolutions],
+                "proposals": [_proposal_json(item) for item in analysis.proposals],
+            }
             print(json.dumps(payload, ensure_ascii=False, indent=2))
             return 0
-
-        analysis = analyze_folder(folder, check_date, llm_client)
-        resolutions = analysis.resolutions
 
         print(f"Дата проверки: {check_date:%d.%m.%Y}\n")
         print(
             f"Обработано документов: {len(analysis.documents)}; "
             f"строк в таблице (договоров): {len(resolutions)}; "
-            f"несогласованных предложений: "
-            f"{sum(len(r.proposals) for r in resolutions)}\n"
+            f"несогласованных предложений: {len(analysis.proposals)}\n"
         )
         print("Загруженные документы:\n")
         print(_format_registry(analysis))
-        print("\nДействующие условия:\n")
-        print(_format_table(resolutions))
+        if not resolutions:
+            print(
+                "\nБазовые договоры не найдены: условия считаются по базовому "
+                "договору,\nа в комплекте его нет. Все загруженные документы "
+                "обработаны — их судьба\nи причины указаны в реестре выше.\n"
+            )
+        else:
+            print("\nДействующие условия:\n")
+            print(_format_table(resolutions))
         print("\nНесогласованные предложения (не применены):\n")
-        print(_format_proposals(resolutions))
+        print(_format_proposals(analysis.proposals))
         print("\nОтветы на вопросы:\n")
         print(_format_answers(resolutions))
         return 0
