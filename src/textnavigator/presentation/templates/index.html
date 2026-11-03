@@ -1,0 +1,69 @@
+{% extends "base.html" %}
+{% block title %}TextNavigator — условия договоров{% endblock %}
+{% block content %}
+<h1>Условия договоров поставки</h1>
+<p class="sub">
+  Дата проверки: <strong>{{ check_date.strftime('%d.%m.%Y') }}</strong>.
+  Каждое значение подкреплено цитатой из исходного документа.
+</p>
+
+<div class="card">
+  <h2 style="margin-top:0">Загрузка документов</h2>
+  <form class="upload" action="/api/upload" method="post" enctype="multipart/form-data">
+    <div>
+      <label for="files">TXT-файлы (договоры, допсоглашения, письма)</label>
+      <input type="file" id="files" name="files" multiple accept=".txt,text/plain" required>
+    </div>
+    <div>
+      <label for="check_date">Дата проверки (ДД.ММ.ГГГГ)</label>
+      <input type="text" id="check_date" name="check_date" value="{{ check_date.strftime('%d.%m.%Y') }}" size="12">
+    </div>
+    <button type="submit">Загрузить и пересчитать</button>
+  </form>
+  <p class="hint">
+    Загружено файлов: {{ documents|length }}. Формат — TXT в UTF-8. Имена файлов
+    не влияют на приоритет документа: он определяется статусом и датой вступления в силу.
+  </p>
+</div>
+
+{% if has_data %}
+<h2>Действующие условия</h2>
+<div class="card">
+  <table>
+    <thead>
+      <tr>
+        <th>Договор</th><th>Поставщик</th><th>Сумма, ₽</th><th>Срок поставки</th><th>Основание</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for row in rows %}
+      <tr>
+        <td class="num"><strong>{{ row.contract_no }}</strong></td>
+        <td>{{ row.supplier or "—" }}</td>
+        <td class="num">
+          {{ row.amount }}
+          <span class="status {{ row.amount_status.value }}">{{ row.amount_status.value }}</span>
+          {% if row.amount_basis %}<div class="basis">{{ row.amount_basis }}</div>{% endif %}
+        </td>
+        <td class="num">
+          {{ row.deadline }}
+          <span class="status {{ row.deadline_status.value }}">{{ row.deadline_status.value }}</span>
+          {% if row.deadline_basis %}<div class="basis">{{ row.deadline_basis }}</div>{% endif %}
+        </td>
+        <td class="basis">
+          {% if row.amount_basis %}<a href="/api/resolutions">{{ row.amount_basis }}</a>{% else %}—{% endif %}
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% else %}
+<div class="card">
+  <p class="hint">
+    Документы не загружены. Загрузите комплект TXT-файлов, чтобы увидеть таблицу условий.
+    Для быстрой проверки можно запустить <code>make demo</code> в терминале.
+  </p>
+</div>
+{% endif %}
+{% endblock %}

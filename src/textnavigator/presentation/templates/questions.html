@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block title %}Ответы на вопросы{% endblock %}
+{% block content %}
+<h1>Ответы на вопросы</h1>
+<p class="sub">Ответы построены из вычисленных условий, а не из свободного текста модели.</p>
+<div class="card">
+  {% for answer in answers %}
+  <div class="q">
+    <div class="question">{{ answer.question }}</div>
+    <div class="answer">{{ answer.text }}</div>
+    {% if answer.evidence %}
+    <div class="basis" style="margin-top:6px">
+      {% for item in answer.evidence %}
+      <div>• {{ item.label }}: «{{ item.quote[:120] }}»</div>
+      {% endfor %}
+    </div>
+    {% endif %}
+  </div>
+  {% endfor %}
+</div>
+<p><a href="/">← К таблице условий</a></p>
+{% endblock %}

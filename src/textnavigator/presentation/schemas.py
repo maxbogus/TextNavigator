@@ -1,0 +1,172 @@
+"""Схемы ответа API.
+
+Отделены от доменных сущностей: домен не должен зависеть от формата
+передачи по HTTP, а схемы не должны протекать в правила извлечения.
+"""
+
+from __future__ import annotations
+
+from datetime import date
+
+from pydantic import BaseModel, Field
+
+from textnavigator.domain.entities import (
+    Applicability,
+    FieldName,
+    FieldStatus,
+)
+
+__all__ = [
+    "EvidenceOut",
+    "FieldValueOut",
+    "ProposalOut",
+    "ResolutionOut",
+    "TableRow",
+    "UploadResult",
+]
+
+
+class EvidenceOut(BaseModel):
+    """Основание значения в ответе API.
+
+    Attributes:
+        document_id: Идентификатор документа.
+        filename: Имя файла-источника.
+        paragraph_index: Номер пункта в документе.
+        clause_no: Номер пункта договора, если есть.
+        quote: Точная цитата.
+        label: Человекочитаемая метка основания.
+        anchor: Ссылка для перехода к абзацу.
+    """
+
+    document_id: str
+    filename: str
+    paragraph_index: int
+    clause_no: str | None
+    quote: str
+    label: str
+    anchor: str
+
+
+class FieldValueOut(BaseModel):
+    """Извлечённое условие в ответе API.
+
+    Attributes:
+        field: Имя условия.
+        title: Человекочитаемое название.
+        value: Машинное значение (строка для JSON).
+        display: Отображение значения.
+        status: Статус значения.
+        status_title: Человекочитаемый статус.
+        reason: Пояснение статуса.
+        evidence: Основание.
+        superseded: Прежние основания (если значение менялось).
+        rejected: Отклонённые кандидаты с причинами.
+        method: Способ получения значения.
+    """
+
+    field: FieldName
+    title: str
+    value: str | None
+    display: str
+    status: FieldStatus
+    status_title: str
+    reason: str | None = None
+    evidence: EvidenceOut | None = None
+    superseded: list[EvidenceOut] = Field(default_factory=list)
+    rejected: list[RejectedCandidateOut] = Field(default_factory=list)
+    method: str = "rule"
+
+
+class RejectedCandidateOut(BaseModel):
+    """Отклонённый кандидат в ответе API.
+
+    Attributes:
+        value: Отклонённое значение.
+        reason: Причина отбрасывания.
+        evidence: Откуда было взято значение.
+    """
+
+    value: str
+    reason: str
+    evidence: EvidenceOut | None = None
+
+
+class ProposalOut(BaseModel):
+    """Несогласованное предложение в ответе API.
+
+    Attributes:
+        filename: Файл с предложением.
+        description: Что предлагается изменить.
+        applicability: Применимость.
+        reason: Почему не применено.
+        evidence: Основание.
+    """
+
+    filename: str
+    description: str
+    applicability: Applicability
+    reason: str
+    evidence: EvidenceOut | None = None
+
+
+class ResolutionOut(BaseModel):
+    """Итог по договору в ответе API.
+
+    Attributes:
+        contract_no: Номер договора.
+        supplier: Поставщик.
+        fields: Действующие условия.
+        proposals: Несогласованные предложения.
+        applied_amendments: Применённые допсоглашения.
+        warnings: Предупреждения.
+        needs_review: Требует ли ручной проверки.
+    """
+
+    contract_no: str
+    supplier: str | None
+    fields: list[FieldValueOut]
+    proposals: list[ProposalOut]
+    applied_amendments: list[str]
+    warnings: list[str]
+    needs_review: bool
+
+
+class TableRow(BaseModel):
+    """Строка таблицы договоров.
+
+    Attributes:
+        contract_no: Номер договора.
+        supplier: Поставщик.
+        amount: Сумма (отображение).
+        amount_status: Статус суммы.
+        deadline: Срок поставки (отображение).
+        deadline_status: Статус срока.
+        amount_basis: Файл-основание суммы.
+        deadline_basis: Файл-основание срока.
+    """
+
+    contract_no: str
+    supplier: str | None
+    amount: str
+    amount_status: FieldStatus
+    deadline: str
+    deadline_status: FieldStatus
+    amount_basis: str | None = None
+    deadline_basis: str | None = None
+
+
+class UploadResult(BaseModel):
+    """Результат загрузки комплекта документов.
+
+    Attributes:
+        documents: Сколько файлов принято.
+        contracts: Сколько договоров найдено.
+        check_date: Дата проверки.
+        rows: Строки таблицы.
+    """
+
+    documents: int
+    contracts: int
+    check_date: date
+    rows: list[TableRow]

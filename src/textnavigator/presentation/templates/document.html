@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% block title %}{{ filename }} — исходный текст{% endblock %}
+{% block content %}
+<h1>{{ filename }}</h1>
+<p class="sub">
+  Исходный текст документа. Подсвеченный пункт — тот, на который ведёт ссылка из таблицы.
+</p>
+<div class="card">
+  <p class="quote">{{ target_text }}</p>
+  {% for clause in clauses %}
+  <div class="clause {% if clause.index == target_index %}target{% endif %}">
+    <span class="clause-num">
+      {% if clause.clause_no %}п. {{ clause.clause_no }}{% else %}абз. {{ clause.index + 1 }}{% endif %}
+    </span>{{ clause.text }}
+  </div>
+  {% endfor %}
+</div>
+<p><a href="/">← К таблице условий</a></p>
+{% endblock %}

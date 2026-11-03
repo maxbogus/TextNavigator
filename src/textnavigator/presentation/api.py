@@ -1,0 +1,463 @@
+"""HTTP-интерфейс приложения.
+
+Сценарий закупщика: загрузить несколько TXT → получить таблицу по договорам →
+кликнуть по значению и увидеть исходный абзац → получить ответы на вопросы.
+
+Ключевое требование: «переход к соответствующему абзацу исходного текста».
+Поэтому у каждого значения есть якорь ``/document/{id}/paragraph/{n}``, который
+открывает исходный документ с подсветкой нужного абзаца.
+"""
+
+from __future__ import annotations
+
+from datetime import date
+from pathlib import Path
+from typing import Any
+
+from fastapi import FastAPI, Form, HTTPException, Request, UploadFile
+from fastapi.responses import HTMLResponse
+from fastapi.templating import Jinja2Templates
+
+from textnavigator.application.queries import answer_queries, answer_query
+from textnavigator.application.resolve import resolve_all
+from textnavigator.config import get_settings
+from textnavigator.domain.entities import (
+    Evidence,
+    FieldName,
+    FieldStatus,
+    Resolution,
+)
+from textnavigator.infrastructure.paragraphs import (
+    build_paragraphs,
+    split_into_clauses,
+)
+from textnavigator.presentation.schemas import (
+    EvidenceOut,
+    FieldValueOut,
+    ProposalOut,
+    RejectedCandidateOut,
+    ResolutionOut,
+    TableRow,
+    UploadResult,
+)
+
+__all__ = ["app", "create_app"]
+
+TEMPLATES_DIR = Path(__file__).parent / "templates"
+
+
+def _evidence_out(evidence: Evidence | None) -> EvidenceOut | None:
+    """Преобразовать основание в схему ответа.
+
+    Args:
+        evidence: Основание.
+
+    Returns:
+        Схема основания с якорем для перехода к абзацу.
+    """
+    if evidence is None:
+        return None
+    return EvidenceOut(
+        document_id=evidence.document_id,
+        filename=evidence.filename,
+        paragraph_index=evidence.paragraph_index,
+        clause_no=evidence.clause_no,
+        quote=evidence.quote,
+        label=evidence.label,
+        anchor=f"/document/{evidence.document_id}/paragraph/{evidence.paragraph_index}",
+    )
+
+
+def _field_out(value: Any) -> FieldValueOut:
+    """Преобразовать значение условия в схему ответа.
+
+    Args:
+        value: Значение условия.
+
+    Returns:
+        Схема значения.
+    """
+    return FieldValueOut(
+        field=value.field,
+        title=value.field.title_ru,
+        value=str(value.value) if value.value is not None else None,
+        display=value.display,
+        status=value.status,
+        status_title=value.status.title_ru,
+        reason=value.reason,
+        evidence=_evidence_out(value.evidence),
+        superseded=[
+            evidence for item in value.superseded if (evidence := _evidence_out(item)) is not None
+        ],
+        rejected=[
+            RejectedCandidateOut(
+                value=candidate.value,
+                reason=candidate.reason,
+                evidence=_evidence_out(candidate.evidence),
+            )
+            for candidate in value.rejected
+        ],
+        method=value.method,
+    )
+
+
+def _resolution_out(resolution: Resolution) -> ResolutionOut:
+    """Преобразовать итог по договору в схему ответа.
+
+    Args:
+        resolution: Итог по договору.
+
+    Returns:
+        Схема итога.
+    """
+    return ResolutionOut(
+        contract_no=resolution.contract_no,
+        supplier=resolution.supplier,
+        fields=[_field_out(value) for value in resolution.fields.values()],
+        proposals=[
+            ProposalOut(
+                filename=proposal.filename,
+                description=proposal.description,
+                applicability=proposal.applicability,
+                reason=proposal.reason,
+                evidence=_evidence_out(proposal.evidence),
+            )
+            for proposal in resolution.proposals
+        ],
+        applied_amendments=[item.filename for item in resolution.amendments],
+        warnings=resolution.warnings,
+        needs_review=resolution.needs_review,
+    )
+
+
+def _table_rows(resolutions: list[Resolution]) -> list[TableRow]:
+    """Собрать строки таблицы по договорам.
+
+    Args:
+        resolutions: Итоги по договорам.
+
+    Returns:
+        Строки таблицы.
+    """
+    rows: list[TableRow] = []
+    for resolution in resolutions:
+        amount = resolution.fields.get(FieldName.AMOUNT)
+        deadline = resolution.fields.get(FieldName.DELIVERY_DEADLINE)
+        rows.append(
+            TableRow(
+                contract_no=resolution.contract_no,
+                supplier=resolution.supplier,
+                amount=amount.display if amount else "нет данных",
+                amount_status=amount.status if amount else FieldStatus.MISSING,
+                deadline=deadline.display if deadline else "нет данных",
+                deadline_status=deadline.status if deadline else FieldStatus.MISSING,
+                amount_basis=amount.evidence.filename if amount and amount.evidence else None,
+                deadline_basis=deadline.evidence.filename
+                if deadline and deadline.evidence
+                else None,
+            )
+        )
+    return rows
+
+
+class AppState:
+    """Состояние приложения между запросами.
+
+    Attributes:
+        documents: Загруженные документы (имя → текст).
+        resolutions: Итоги по договорам.
+        check_date: Дата проверки.
+    """
+
+    def __init__(self) -> None:
+        self.documents: dict[str, str] = {}
+        self.resolutions: list[Resolution] = []
+        self.check_date: date = date(2026, 3, 10)
+
+    def load(self, documents: list[tuple[str, str]], check_date: date) -> None:
+        """Загрузить комплект документов и пересчитать условия.
+
+        Args:
+            documents: Пары (имя файла, текст).
+            check_date: Дата проверки.
+        """
+        self.documents = dict(documents)
+        self.check_date = check_date
+        self.resolutions = resolve_all(documents, check_date=check_date)
+
+    def document_by_id(self, document_id: str) -> tuple[str, str] | None:
+        """Найти документ по его идентификатору.
+
+        Args:
+            document_id: Идентификатор документа.
+
+        Returns:
+            Пара (имя файла, текст) либо ``None``.
+        """
+        from textnavigator.application.classify import classify_document
+
+        for filename, text in self.documents.items():
+            meta = classify_document(text, source_name=filename)
+            if meta.document_id == document_id:
+                return filename, text
+        return None
+
+
+def create_app() -> FastAPI:
+    """Создать приложение FastAPI.
+
+    Returns:
+        Приложение с маршрутами.
+    """
+    settings = get_settings()
+    application = FastAPI(
+        title="TextNavigator",
+        description="Проверка условий договоров поставки с проверяемыми основаниями",
+        version="0.1.0",
+    )
+    application.state.tn = AppState()
+    templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
+
+    @application.get("/", response_class=HTMLResponse)
+    def index(request: Request) -> Any:
+        """Главная страница: таблица условий по загруженным договорам.
+
+        Args:
+            request: Объект запроса FastAPI.
+
+        Returns:
+            HTML-страница с таблицей.
+        """
+        state: AppState = application.state.tn
+        rows = _table_rows(state.resolutions)
+        return templates.TemplateResponse(
+            request,
+            "index.html",
+            {
+                "rows": rows,
+                "check_date": state.check_date,
+                "documents": sorted(state.documents),
+                "has_data": bool(state.resolutions),
+            },
+        )
+
+    @application.post("/api/upload", response_model=UploadResult)
+    async def upload(
+        files: list[UploadFile],
+        check_date: str = Form(default=""),
+    ) -> UploadResult:
+        """Загрузить комплект TXT-документов и пересчитать условия.
+
+        Args:
+            files: Загруженные файлы.
+            check_date: Дата проверки в формате ``ДД.ММ.ГГГГ`` (необязательно).
+
+        Returns:
+            Результат загрузки со строками таблицы.
+
+        Raises:
+            HTTPException: 413 — превышены лимиты; 400 — неподдерживаемый формат.
+        """
+        if len(files) > settings.max_upload_files:
+            raise HTTPException(
+                status_code=413,
+                detail=f"слишком много файлов: {len(files)} (максимум {settings.max_upload_files})",
+            )
+
+        documents: list[tuple[str, str]] = []
+        for upload_file in files:
+            filename = upload_file.filename or "document.txt"
+            if not filename.lower().endswith(".txt"):
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"поддерживаются только TXT-файлы: {filename}",
+                )
+            payload = await upload_file.read()
+            if len(payload) > settings.max_upload_bytes:
+                raise HTTPException(
+                    status_code=413,
+                    detail=f"файл слишком большой: {filename} "
+                    f"({len(payload)} байт, максимум {settings.max_upload_bytes})",
+                )
+            try:
+                text = payload.decode("utf-8")
+            except UnicodeDecodeError as exc:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"файл не в UTF-8: {filename}",
+                ) from exc
+            if len(text) > settings.max_document_chars:
+                raise HTTPException(
+                    status_code=413,
+                    detail=f"документ слишком длинный: {filename}",
+                )
+            documents.append((filename, text))
+
+        parsed_date = settings.check_date
+        if check_date:
+            parsed_date = _parse_date(check_date)
+
+        application.state.tn.load(documents, parsed_date)
+        state: AppState = application.state.tn
+        return UploadResult(
+            documents=len(documents),
+            contracts=len(state.resolutions),
+            check_date=parsed_date,
+            rows=_table_rows(state.resolutions),
+        )
+
+    @application.get("/api/table")
+    def table() -> list[TableRow]:
+        """Текущая таблица условий по договорам.
+
+        Returns:
+            Строки таблицы.
+        """
+        return _table_rows(application.state.tn.resolutions)
+
+    @application.get("/api/resolutions")
+    def resolutions() -> list[ResolutionOut]:
+        """Полные итоги по договорам с основаниями и предложениями.
+
+        Returns:
+            Список итогов.
+        """
+        return [_resolution_out(resolution) for resolution in application.state.tn.resolutions]
+
+    @application.get("/api/questions")
+    def questions() -> dict[str, Any]:
+        """Ответы на четыре вопроса пользователя.
+
+        Returns:
+            Словарь «ключ → ответ».
+        """
+        state: AppState = application.state.tn
+        answers = answer_queries(state.resolutions)
+        return {
+            key: {
+                "question": answer.question,
+                "text": answer.text,
+                "contract_no": answer.contract_no,
+                "evidence": [
+                    evidence.model_dump()
+                    for item in answer.evidence
+                    if (evidence := _evidence_out(item)) is not None
+                ],
+            }
+            for key, answer in answers.items()
+        }
+
+    @application.get("/api/query")
+    def query(q: str) -> dict[str, Any]:
+        """Ответить на свободный текстовый запрос.
+
+        Args:
+            q: Текст запроса.
+
+        Returns:
+            Ответ либо 404, если запрос не распознан.
+        """
+        state: AppState = application.state.tn
+        answer = answer_query(state.resolutions, q)
+        if answer is None:
+            raise HTTPException(
+                status_code=404,
+                detail="не удалось распознать запрос: укажите номер договора и условие",
+            )
+        return {
+            "question": answer.question,
+            "text": answer.text,
+            "contract_no": answer.contract_no,
+            "evidence": [
+                evidence.model_dump()
+                for item in answer.evidence
+                if (evidence := _evidence_out(item)) is not None
+            ],
+        }
+
+    @application.get(
+        "/document/{document_id}/paragraph/{paragraph_index}", response_class=HTMLResponse
+    )
+    def document_paragraph(request: Request, document_id: str, paragraph_index: int) -> Any:
+        """Открыть исходный документ с подсветкой нужного абзаца.
+
+        Args:
+            request: Объект запроса FastAPI.
+            document_id: Идентификатор документа.
+            paragraph_index: Номер пункта в документе.
+
+        Returns:
+            HTML-страница с исходным текстом и подсветкой.
+
+        Raises:
+            HTTPException: 404 — документ или пункт не найден.
+        """
+        state: AppState = application.state.tn
+        found = state.document_by_id(document_id)
+        if found is None:
+            raise HTTPException(status_code=404, detail="документ не найден")
+        filename, text = found
+
+        clauses = split_into_clauses(build_paragraphs(text))
+        target = next((c for c in clauses if c.index == paragraph_index), None)
+        if target is None:
+            raise HTTPException(status_code=404, detail="пункт не найден")
+
+        return templates.TemplateResponse(
+            request,
+            "document.html",
+            {
+                "filename": filename,
+                "clauses": clauses,
+                "target_index": paragraph_index,
+                "target_text": target.text,
+            },
+        )
+
+    @application.get("/api/health")
+    def health() -> dict[str, Any]:
+        """Состояние приложения.
+
+        Returns:
+            Сведения о загруженных документах и настройках.
+        """
+        state: AppState = application.state.tn
+        return {
+            "status": "ok",
+            "documents": len(state.documents),
+            "contracts": len(state.resolutions),
+            "check_date": state.check_date.isoformat(),
+            "llm_enabled": settings.llm_enabled,
+        }
+
+    return application
+
+
+def _parse_date(raw: str) -> date:
+    """Разобрать дату в формате ``ДД.ММ.ГГГГ``.
+
+    Args:
+        raw: Исходная строка.
+
+    Returns:
+        Разобранная дата.
+
+    Raises:
+        HTTPException: 400 — формат не распознан.
+    """
+    parts = raw.strip().split(".")
+    if len(parts) != 3:
+        raise HTTPException(status_code=400, detail=f"не удалось разобрать дату: {raw}")
+    try:
+        day, month, year = (int(part) for part in parts)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=f"не удалось разобрать дату: {raw}") from exc
+    if year < 100:
+        year += 2000
+    try:
+        return date(year, month, day)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=f"дата не существует: {raw}") from exc
+
+
+app = create_app()

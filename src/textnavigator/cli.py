@@ -1,0 +1,262 @@
+"""Командный интерфейс: прогон комплекта документов без веб-интерфейса.
+
+Нужен для двух вещей: быстрый headless-прогон на демонстрации и запуск в
+CI, где поднимать HTTP-сервер неудобно.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from datetime import date
+from pathlib import Path
+from typing import Any
+
+from textnavigator.application.queries import answer_queries
+from textnavigator.application.resolve import resolve_all
+from textnavigator.config import get_settings
+from textnavigator.domain.entities import FieldName
+
+__all__ = ["main", "run_folder"]
+
+
+def _load_documents(folder: Path) -> list[tuple[str, str]]:
+    """Прочитать TXT-документы из каталога.
+
+    Args:
+        folder: Каталог с документами.
+
+    Returns:
+        Список пар (имя файла, текст).
+    """
+    documents: list[tuple[str, str]] = []
+    for path in sorted(folder.glob("*.txt")):
+        documents.append((path.name, path.read_text(encoding="utf-8")))
+    return documents
+
+
+def run_folder(folder: Path, check_date: date) -> list[Any]:
+    """Вычислить действующие условия по каталогу документов.
+
+    Args:
+        folder: Каталог с TXT-документами.
+        check_date: Дата проверки.
+
+    Returns:
+        Список итогов по договорам.
+    """
+    return resolve_all(_load_documents(folder), check_date=check_date)
+
+
+def _format_table(resolutions: list[Any]) -> str:
+    """Отрисовать таблицу условий в текстовом виде.
+
+    Args:
+        resolutions: Итоги по договорам.
+
+    Returns:
+        Таблица для stdout.
+    """
+    header = f"{'Договор':<12} {'Поставщик':<26} {'Сумма':<16} {'Срок поставки':<16} Основание\n"
+    separator = "-" * 116 + "\n"
+    lines = [header, separator]
+
+    for resolution in resolutions:
+        amount = resolution.fields.get(FieldName.AMOUNT)
+        deadline = resolution.fields.get(FieldName.DELIVERY_DEADLINE)
+
+        amount_display = amount.display if amount else "нет данных"
+        deadline_display = deadline.display if deadline else "нет данных"
+
+        basis = ""
+        if amount and amount.evidence:
+            basis = amount.evidence.filename
+        elif deadline and deadline.evidence:
+            basis = deadline.evidence.filename
+
+        supplier = resolution.supplier or "—"
+        lines.append(
+            f"{resolution.contract_no:<12} {supplier:<26} {amount_display:<16} "
+            f"{deadline_display:<16} {basis}\n"
+        )
+
+        if amount and amount.superseded:
+            previous = ", ".join(item.label for item in amount.superseded)
+            lines.append(f"{'':<12} └─ ранее действовало: {previous}\n")
+
+    return "".join(lines)
+
+
+def _format_proposals(resolutions: list[Any]) -> str:
+    """Отрисовать несогласованные предложения.
+
+    Args:
+        resolutions: Итоги по договорам.
+
+    Returns:
+        Текст для stdout.
+    """
+    blocks: list[str] = []
+    for resolution in resolutions:
+        if not resolution.proposals:
+            continue
+        blocks.append(f"Договор {resolution.contract_no}:\n")
+        for proposal in resolution.proposals:
+            blocks.append(f"  • {proposal.description} — {proposal.filename}\n")
+            blocks.append(f"    не применено: {proposal.reason}\n")
+            if proposal.evidence:
+                blocks.append(f"    основание: {proposal.evidence.label}\n")
+                blocks.append(f"    «{proposal.evidence.quote[:160]}»\n")
+    if not blocks:
+        return "Несогласованных предложений не найдено.\n"
+    return "\n".join(blocks)
+
+
+def _format_answers(resolutions: list[Any]) -> str:
+    """Отрисовать ответы на вопросы пользователя.
+
+    Args:
+        resolutions: Итоги по договорам.
+
+    Returns:
+        Текст для stdout.
+    """
+    lines: list[str] = []
+    for answer in answer_queries(resolutions).values():
+        lines.append(f"Вопрос: {answer.question}\n")
+        lines.append(f"Ответ: {answer.text}\n")
+        lines.append("\n")
+    return "".join(lines)
+
+
+def _parse_date(raw: str) -> date:
+    """Разобрать дату в формате ``ДД.ММ.ГГГГ`` или ``ГГГГ-ММ-ДД``.
+
+    Args:
+        raw: Исходная строка.
+
+    Returns:
+        Разобранная дата.
+
+    Raises:
+        argparse.ArgumentTypeError: Формат не распознан.
+    """
+    text = raw.strip()
+    parts = text.split(".")
+    if len(parts) == 1:
+        iso_parts = text.split("-")
+        if len(iso_parts) != 3:
+            raise argparse.ArgumentTypeError("не удалось разобрать дату: " + repr(raw))
+        year, month, day = (int(part) for part in iso_parts)
+    else:
+        day, month, year = (int(part) for part in parts)
+    if year < 100:
+        year += 2000
+    try:
+        return date(year, month, day)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("дата не существует: " + repr(raw)) from exc
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Точка входа CLI.
+
+    Args:
+        argv: Аргументы командной строки.
+
+    Returns:
+        Код возврата (0 — успех).
+    """
+    settings = get_settings()
+    parser = argparse.ArgumentParser(
+        prog="textnavigator",
+        description="Проверка условий договоров поставки по комплекту TXT-документов",
+    )
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    run_parser = subparsers.add_parser("run", help="вычислить условия по каталогу")
+    run_parser.add_argument(
+        "folder",
+        nargs="?",
+        default=str(settings.docs_dir),
+        help="каталог с TXT-документами (по умолчанию docs/)",
+    )
+    run_parser.add_argument(
+        "--check-date",
+        default=settings.check_date.strftime("%d.%m.%Y"),
+        help="дата проверки в формате ДД.ММ.ГГГГ (по умолчанию 10.03.2026)",
+    )
+    run_parser.add_argument(
+        "--json",
+        action="store_true",
+        help="вывести результат в JSON",
+    )
+
+    args = parser.parse_args(argv)
+
+    if args.command == "run":
+        folder = Path(args.folder)
+        if not folder.is_dir():
+            print(f"Каталог не найден: {folder}", file=sys.stderr)
+            return 2
+
+        try:
+            check_date = _parse_date(args.check_date)
+        except argparse.ArgumentTypeError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+
+        resolutions = run_folder(folder, check_date)
+        if not resolutions:
+            print("Не найдено ни одного договора.", file=sys.stderr)
+            return 1
+
+        if args.json:
+            payload = [
+                {
+                    "contract_no": resolution.contract_no,
+                    "supplier": resolution.supplier,
+                    "amount": (
+                        resolution.fields[FieldName.AMOUNT].display
+                        if FieldName.AMOUNT in resolution.fields
+                        else None
+                    ),
+                    "deadline": (
+                        resolution.fields[FieldName.DELIVERY_DEADLINE].display
+                        if FieldName.DELIVERY_DEADLINE in resolution.fields
+                        else None
+                    ),
+                    "basis": (
+                        resolution.fields[FieldName.AMOUNT].evidence.filename
+                        if FieldName.AMOUNT in resolution.fields
+                        and resolution.fields[FieldName.AMOUNT].evidence
+                        else None
+                    ),
+                    "proposals": [
+                        {
+                            "filename": proposal.filename,
+                            "description": proposal.description,
+                            "reason": proposal.reason,
+                        }
+                        for proposal in resolution.proposals
+                    ],
+                }
+                for resolution in resolutions
+            ]
+            print(json.dumps(payload, ensure_ascii=False, indent=2))
+            return 0
+
+        print(f"Дата проверки: {check_date:%d.%m.%Y}\n")
+        print(_format_table(resolutions))
+        print("\nНесогласованные предложения (не применены):\n")
+        print(_format_proposals(resolutions))
+        print("\nОтветы на вопросы:\n")
+        print(_format_answers(resolutions))
+        return 0
+
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
