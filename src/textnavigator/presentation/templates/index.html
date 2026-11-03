@@ -10,7 +10,7 @@
 
 <div class="card">
   <h2 style="margin-top:0">Загрузка документов</h2>
-  <form class="upload" action="/api/upload" method="post" enctype="multipart/form-data">
+  <form class="upload" action="/upload" method="post" enctype="multipart/form-data">
     <div>
       <label for="files">TXT-файлы (договоры, допсоглашения, письма)</label>
       <input type="file" id="files" name="files" multiple accept=".txt,text/plain" required>
@@ -46,9 +46,11 @@
           {% endif %}
         </td>
         <td>{{ row.supplier or "—" }}</td>
-        <td class="num">
-          {{ row.amount }}
-          <span class="status {{ row.amount_status.value }}">{{ row.amount_status.value }}</span>
+        <td>
+          <div class="num">
+            {{ row.amount }}
+            <span class="status {{ row.amount_status.value }}">{{ row.amount_status.value }}</span>
+          </div>
           {% if row.amount_quote %}
           <div class="basis quote-line">«{{ row.amount_quote }}»</div>
           {% elif row.amount_reason %}
@@ -60,9 +62,11 @@
           </div>
           {% endif %}
         </td>
-        <td class="num">
-          {{ row.deadline }}
-          <span class="status {{ row.deadline_status.value }}">{{ row.deadline_status.value }}</span>
+        <td>
+          <div class="num">
+            {{ row.deadline }}
+            <span class="status {{ row.deadline_status.value }}">{{ row.deadline_status.value }}</span>
+          </div>
           {% if row.deadline_quote %}
           <div class="basis quote-line">«{{ row.deadline_quote }}»</div>
           {% elif row.deadline_reason %}

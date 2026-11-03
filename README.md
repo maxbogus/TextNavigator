@@ -181,7 +181,7 @@ _Полный отчёт (24 метрики, 6 слоёв): [`reports/EVAL.md`](
 make install        # uv sync --extra dev (Python 3.11+)
 make run            # веб: http://127.0.0.1:8000
 make demo           # headless-прогон в stdout
-make test           # 298 тестов
+make test           # 306 тестов
 make check          # полный гейт: ruff + mypy + pytest + eval + сверка README
 make help           # все цели
 ```
@@ -203,7 +203,9 @@ uv run python -m textnavigator.cli run docs --json
 curl -X POST http://127.0.0.1:8000/api/upload \
      -F "files=@docs/01_contract.txt" -F "files=@docs/02_amendment_signed.txt"
 curl http://127.0.0.1:8000/api/table
-curl "http://127.0.0.1:8000/api/query?q=Какова%20сумма%20договора%20STN-102?"
+# Текст запроса кириллицей нужно закодировать — иначе curl его отвергнет
+curl --get --data-urlencode 'q=Какова сумма договора STN-102?' \
+     "http://127.0.0.1:8000/api/query"
 ```
 
 ### Переменные окружения
@@ -220,6 +222,20 @@ curl "http://127.0.0.1:8000/api/query?q=Какова%20сумма%20догово
 | `TN_DEEPSEEK_BASE_URL` | `https://api.deepseek.com` | Адрес API DeepSeek |
 | `TN_DEEPSEEK_MODEL` | `deepseek-chat` | Модель DeepSeek |
 | `TN_HOST` / `TN_PORT` | `127.0.0.1` / `8000` | Адрес сервера |
+
+### Опционально: запуск в Docker
+
+```bash
+make docker-up          # собрать образ и запустить в фоне
+# http://127.0.0.1:8000
+make docker-logs        # логи
+make docker-down        # остановить
+```
+
+Образ `textnavigator:local` (~164 МБ) собирается в две стадии: builder ставит
+зависимости через `uv` по `uv.lock`, runtime получает только готовый venv и
+работает под непривилегированным пользователем `app`. В образ попадают
+исходники и учебные документы — приложение стартует без локального Python.
 
 ### Опционально: модель-fallback
 
@@ -277,7 +293,7 @@ src/textnavigator/
   presentation/              api · schemas · templates/
   cli.py · config.py
 scripts/                     eval.py (метрики) · docs_sync.py (гейт README)
-tests/                       298 тестов: unit · integration · security
+tests/                       306 тестов: unit · integration · security
 docs/                        ASSUMPTIONS · AI_REPORT · EVAL · fixtures/
 reports/                     EVAL.md · eval.json (генерируются `make eval`)
 ```
@@ -285,6 +301,8 @@ reports/                     EVAL.md · eval.json (генерируются `mak
 ## 14. Известные ограничения
 
 - Только TXT в UTF-8; PDF/DOCX и OCR не поддерживаются.
+- Docker-образ не содержит локальной модели: для LLM в контейнере нужен
+  отдельный сервис ollama или ключ DeepSeek.
 - Даты в формате `ДД.ММ.ГГГГ`; суммы с разделителями разрядов.
 - Двузначный год трактуется как 2000-е (допущение A-07).
 - Свободный запрос: номер договора + тип условия. Произвольный чат — нет.
@@ -300,7 +318,7 @@ reports/                     EVAL.md · eval.json (генерируются `mak
 предложений, отклонёнными кандидатами и страницей ответов; 6 слоёв метрик
 (24 метрики) и гейт согласованности чисел README; LLM-fallback, подключённый
 к конвейеру, с верификацией цитаты и двумя провайдерами (ollama и DeepSeek);
-298 тестов, включая security-набор; README, реестр допущений, отчёт о
+306 тестов, включая security-набор; README, реестр допущений, отчёт о
 вайбкодинге.
 
 **Осталось (в порядке приоритета):**

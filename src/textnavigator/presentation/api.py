@@ -194,6 +194,86 @@ def _table_rows(resolutions: list[Resolution]) -> list[TableRow]:
     return rows
 
 
+async def _read_documents(files: list[UploadFile]) -> list[tuple[str, str]]:
+    """Прочитать загруженные файлы с проверкой лимитов.
+
+    Args:
+        files: Загруженные файлы.
+
+    Returns:
+        Пары (имя файла, текст).
+
+    Raises:
+        HTTPException: 413 — превышены лимиты; 400 — неподдерживаемый формат.
+    """
+    settings = get_settings()
+    if len(files) > settings.max_upload_files:
+        raise HTTPException(
+            status_code=413,
+            detail=f"слишком много файлов: {len(files)} (максимум {settings.max_upload_files})",
+        )
+
+    documents: list[tuple[str, str]] = []
+    for upload_file in files:
+        filename = upload_file.filename or "document.txt"
+        if not filename.lower().endswith(".txt"):
+            raise HTTPException(
+                status_code=400,
+                detail=f"поддерживаются только TXT-файлы: {filename}",
+            )
+        payload = await upload_file.read()
+        if len(payload) > settings.max_upload_bytes:
+            raise HTTPException(
+                status_code=413,
+                detail=f"файл слишком большой: {filename} "
+                f"({len(payload)} байт, максимум {settings.max_upload_bytes})",
+            )
+        try:
+            content = payload.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise HTTPException(
+                status_code=400,
+                detail=f"файл не в UTF-8: {filename}",
+            ) from exc
+        if len(content) > settings.max_document_chars:
+            raise HTTPException(
+                status_code=413,
+                detail=f"документ слишком длинный: {filename}",
+            )
+        documents.append((filename, content))
+    return documents
+
+
+def _page_context(state: AppState) -> dict[str, Any]:
+    """Собрать контекст для HTML-страниц.
+
+    Args:
+        state: Состояние приложения.
+
+    Returns:
+        Словарь переменных шаблона.
+    """
+    rows = _table_rows(state.resolutions)
+    proposals = [
+        {
+            "contract_no": resolution.contract_no,
+            "filename": proposal.filename,
+            "description": proposal.description,
+            "reason": proposal.reason,
+            "quote": proposal.evidence.quote if proposal.evidence else None,
+        }
+        for resolution in state.resolutions
+        for proposal in resolution.proposals
+    ]
+    return {
+        "rows": rows,
+        "proposals": proposals,
+        "check_date": state.check_date,
+        "documents": sorted(state.documents),
+        "has_data": bool(state.resolutions),
+    }
+
+
 class AppState:
     """Состояние приложения между запросами.
 
@@ -264,28 +344,10 @@ def create_app() -> FastAPI:
             HTML-страница с таблицей.
         """
         state: AppState = application.state.tn
-        rows = _table_rows(state.resolutions)
-        proposals = [
-            {
-                "contract_no": resolution.contract_no,
-                "filename": proposal.filename,
-                "description": proposal.description,
-                "reason": proposal.reason,
-                "quote": proposal.evidence.quote if proposal.evidence else None,
-            }
-            for resolution in state.resolutions
-            for proposal in resolution.proposals
-        ]
         return templates.TemplateResponse(
             request,
             "index.html",
-            {
-                "rows": rows,
-                "proposals": proposals,
-                "check_date": state.check_date,
-                "documents": sorted(state.documents),
-                "has_data": bool(state.resolutions),
-            },
+            _page_context(state),
         )
 
     @application.get("/questions", response_class=HTMLResponse)
@@ -326,41 +388,7 @@ def create_app() -> FastAPI:
         Raises:
             HTTPException: 413 — превышены лимиты; 400 — неподдерживаемый формат.
         """
-        if len(files) > settings.max_upload_files:
-            raise HTTPException(
-                status_code=413,
-                detail=f"слишком много файлов: {len(files)} (максимум {settings.max_upload_files})",
-            )
-
-        documents: list[tuple[str, str]] = []
-        for upload_file in files:
-            filename = upload_file.filename or "document.txt"
-            if not filename.lower().endswith(".txt"):
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"поддерживаются только TXT-файлы: {filename}",
-                )
-            payload = await upload_file.read()
-            if len(payload) > settings.max_upload_bytes:
-                raise HTTPException(
-                    status_code=413,
-                    detail=f"файл слишком большой: {filename} "
-                    f"({len(payload)} байт, максимум {settings.max_upload_bytes})",
-                )
-            try:
-                text = payload.decode("utf-8")
-            except UnicodeDecodeError as exc:
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"файл не в UTF-8: {filename}",
-                ) from exc
-            if len(text) > settings.max_document_chars:
-                raise HTTPException(
-                    status_code=413,
-                    detail=f"документ слишком длинный: {filename}",
-                )
-            documents.append((filename, text))
-
+        documents = await _read_documents(files)
         parsed_date = settings.check_date
         if check_date:
             parsed_date = _parse_date(check_date)
@@ -372,6 +400,41 @@ def create_app() -> FastAPI:
             contracts=len(state.resolutions),
             check_date=parsed_date,
             rows=_table_rows(state.resolutions),
+        )
+
+    @application.post("/upload", response_class=HTMLResponse)
+    async def upload_page(
+        request: Request,
+        files: list[UploadFile] | None = None,
+        check_date: str = Form(default=""),
+    ) -> Any:
+        """Загрузить комплект через форму и вернуть страницу с таблицей.
+
+        Отдельный маршрут от ``/api/upload`` нужен потому, что форма в
+        браузере должна привести к **странице с таблицей**, а не к JSON.
+        API-маршрут сохранён для программных клиентов.
+
+        Args:
+            request: Объект запроса FastAPI.
+            files: Загруженные файлы.
+            check_date: Дата проверки в формате ``ДД.ММ.ГГГГ`` (необязательно).
+
+        Returns:
+            HTML-страница с таблицей условий.
+
+        Raises:
+            HTTPException: 413 — превышены лимиты; 400 — неподдерживаемый формат.
+        """
+        documents = await _read_documents(files or [])
+        parsed_date = settings.check_date
+        if check_date:
+            parsed_date = _parse_date(check_date)
+
+        application.state.tn.load(documents, parsed_date)
+        return templates.TemplateResponse(
+            request,
+            "index.html",
+            _page_context(application.state.tn),
         )
 
     @application.get("/api/table")

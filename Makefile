@@ -11,8 +11,14 @@ PY ?= python3
 HOST ?= 127.0.0.1
 PORT ?= 8000
 
+# Docker
+DOCKER ?= docker
+IMAGE ?= textnavigator:local
+DOCKER_PORT ?= 8000
+
 .PHONY: help install run serve demo test test-unit test-integration test-security \
-        lint format typecheck eval eval-control docs-sync docs-check check clean
+        lint format typecheck eval eval-control docs-sync docs-check check clean \
+        docker-build docker-run docker-up docker-down docker-logs
 
 # ---------------------------------------------------------------------------
 # HELP
@@ -66,6 +72,27 @@ test-integration: ## Тесты HTTP-слоя
 
 test-security: ## Тесты безопасности
 	$(UV) run pytest tests -m security
+
+# ---------------------------------------------------------------------------
+# DOCKER
+# ---------------------------------------------------------------------------
+
+docker-build: ## Собрать образ textnavigator:local
+	$(DOCKER) build -t $(IMAGE) .
+
+docker-run: ## Запустить контейнер в foreground на порту DOCKER_PORT
+	$(DOCKER) run --rm -p $(DOCKER_PORT):8000 --name textnavigator $(IMAGE)
+
+docker-up: docker-build ## Собрать и запустить в фоне
+	$(DOCKER) rm -f textnavigator 2>/dev/null || true
+	$(DOCKER) run -d -p $(DOCKER_PORT):8000 --name textnavigator $(IMAGE)
+	@echo "TextNavigator: http://127.0.0.1:$(DOCKER_PORT)"
+
+docker-down: ## Остановить и удалить контейнер
+	$(DOCKER) rm -f textnavigator 2>/dev/null || true
+
+docker-logs: ## Логи контейнера
+	$(DOCKER) logs -f textnavigator
 
 # ---------------------------------------------------------------------------
 # МЕТРИКИ И ДОКУМЕНТАЦИЯ

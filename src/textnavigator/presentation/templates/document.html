@@ -6,7 +6,6 @@
   Исходный текст документа. Подсвеченный пункт — тот, на который ведёт ссылка из таблицы.
 </p>
 <div class="card">
-  <p class="quote">{{ target_text }}</p>
   {% for clause in clauses %}
   <div class="clause {% if clause.index == target_index %}target{% endif %}">
     <span class="clause-num">
