@@ -10,6 +10,8 @@
 
 from __future__ import annotations
 
+import logging
+import sqlite3
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -29,11 +31,13 @@ from textnavigator.domain.entities import (
     FieldStatus,
     Resolution,
 )
+from textnavigator.infrastructure.documents import DocumentParseError, convert_to_text
 from textnavigator.infrastructure.llm import LLMClient
 from textnavigator.infrastructure.paragraphs import (
     build_paragraphs,
     split_into_clauses,
 )
+from textnavigator.infrastructure.storage import DocumentRecord, Storage, compute_hash
 from textnavigator.presentation.schemas import (
     DocumentReportOut,
     EvidenceOut,
@@ -46,6 +50,8 @@ from textnavigator.presentation.schemas import (
 )
 
 __all__ = ["app", "create_app"]
+
+logger = logging.getLogger(__name__)
 
 TEMPLATES_DIR = Path(__file__).parent / "templates"
 
@@ -198,13 +204,14 @@ def _table_rows(resolutions: list[Resolution]) -> list[TableRow]:
     for resolution in resolutions:
         amount = resolution.fields.get(FieldName.AMOUNT)
         deadline = resolution.fields.get(FieldName.DELIVERY_DEADLINE)
+        penalty = resolution.fields.get(FieldName.PENALTY_RATE)
         rejected = [
             RejectedCandidateOut(
                 value=candidate.value,
                 reason=candidate.reason,
                 evidence=_evidence_out(candidate.evidence),
             )
-            for field in (amount, deadline)
+            for field in (amount, deadline, penalty)
             if field is not None
             for candidate in field.rejected
         ]
@@ -226,17 +233,39 @@ def _table_rows(resolutions: list[Resolution]) -> list[TableRow]:
                 deadline_quote=deadline.evidence.quote if deadline and deadline.evidence else None,
                 amount_reason=amount.reason if amount else None,
                 deadline_reason=deadline.reason if deadline else None,
+                penalty=penalty.display if penalty else "нет данных",
+                penalty_status=penalty.status if penalty else FieldStatus.MISSING,
+                penalty_basis=penalty.evidence.filename if penalty and penalty.evidence else None,
+                penalty_anchor=_anchor(penalty.evidence if penalty else None),
+                penalty_quote=penalty.evidence.quote if penalty and penalty.evidence else None,
+                penalty_reason=penalty.reason if penalty else None,
                 rejected=rejected,
                 applied_amendments=[item.filename for item in resolution.amendments],
                 needs_review=resolution.needs_review,
                 warnings=list(resolution.warnings),
+                # Прежние значения видны в таблице: пользователь должен видеть,
+                # каким документом изменено условие (требование задания).
+                amount_superseded=[
+                    item
+                    for evidence in (amount.superseded if amount else ())
+                    if (item := _evidence_out(evidence)) is not None
+                ],
+                deadline_superseded=[
+                    item
+                    for evidence in (deadline.superseded if deadline else ())
+                    if (item := _evidence_out(evidence)) is not None
+                ],
             )
         )
     return rows
 
 
 async def _read_documents(files: list[UploadFile]) -> list[tuple[str, str]]:
-    """Прочитать загруженные файлы с проверкой лимитов.
+    """Прочитать загруженные файлы с проверкой лимитов и конвертацией.
+
+    Поддерживаются TXT, PDF и DOCX. Файл приводится к каноническому тексту
+    (см. :mod:`textnavigator.infrastructure.documents`), и дальше по системе
+    идёт именно текст: цитаты и смещения считаются по нему.
 
     Args:
         files: Загруженные файлы.
@@ -245,7 +274,7 @@ async def _read_documents(files: list[UploadFile]) -> list[tuple[str, str]]:
         Пары (имя файла, текст).
 
     Raises:
-        HTTPException: 413 — превышены лимиты; 400 — неподдерживаемый формат.
+        HTTPException: 413 — превышены лимиты; 400 — файл не разобран.
     """
     settings = get_settings()
     if len(files) > settings.max_upload_files:
@@ -257,11 +286,6 @@ async def _read_documents(files: list[UploadFile]) -> list[tuple[str, str]]:
     documents: list[tuple[str, str]] = []
     for upload_file in files:
         filename = upload_file.filename or "document.txt"
-        if not filename.lower().endswith(".txt"):
-            raise HTTPException(
-                status_code=400,
-                detail=f"поддерживаются только TXT-файлы: {filename}",
-            )
         payload = await upload_file.read()
         if len(payload) > settings.max_upload_bytes:
             raise HTTPException(
@@ -270,18 +294,15 @@ async def _read_documents(files: list[UploadFile]) -> list[tuple[str, str]]:
                 f"({len(payload)} байт, максимум {settings.max_upload_bytes})",
             )
         try:
-            content = payload.decode("utf-8")
-        except UnicodeDecodeError as exc:
-            raise HTTPException(
-                status_code=400,
-                detail=f"файл не в UTF-8: {filename}",
-            ) from exc
-        if len(content) > settings.max_document_chars:
+            parsed = convert_to_text(filename, payload)
+        except DocumentParseError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if len(parsed.text) > settings.max_document_chars:
             raise HTTPException(
                 status_code=413,
                 detail=f"документ слишком длинный: {filename}",
             )
-        documents.append((filename, content))
+        documents.append((filename, parsed.text))
     return documents
 
 
@@ -333,14 +354,20 @@ class AppState:
         documents: Загруженные документы (имя → текст).
         resolutions: Итоги по договорам.
         check_date: Дата проверки.
+        storage: Хранилище SQLite (или ``None``, если оно выключено).
     """
 
-    def __init__(self, llm_client: LLMClient | None = None) -> None:
+    def __init__(
+        self,
+        llm_client: LLMClient | None = None,
+        storage: Storage | None = None,
+    ) -> None:
         self.documents: dict[str, str] = {}
         self.resolutions: list[Resolution] = []
         self.analysis: Analysis = Analysis()
         self.check_date: date = date(2026, 3, 10)
         self.llm_client = llm_client
+        self.storage = storage
 
     def load(self, documents: list[tuple[str, str]], check_date: date) -> None:
         """Загрузить комплект документов и пересчитать условия.
@@ -357,6 +384,66 @@ class AppState:
             llm_client=self.llm_client,
         )
         self.resolutions = self.analysis.resolutions
+        self._persist()
+
+    def restore(self) -> bool:
+        """Восстановить последний загруженный комплект из хранилища.
+
+        Вызывается при старте приложения: после перезапуска сервера
+        закупщик видит ту же таблицу, что и до него.
+
+        Returns:
+            ``True``, если комплект был восстановлен.
+        """
+        if self.storage is None:
+            return False
+        records = self.storage.load_latest_documents()
+        if not records:
+            return False
+        documents = [(record.filename, record.text) for record in records]
+        self.load(documents, self.check_date)
+        return True
+
+    def _persist(self) -> None:
+        """Записать комплект и результаты сверки в хранилище.
+
+        Ошибка записи не должна ломать работу приложения: база — это
+        удобство, а не условие работы. Поэтому исключение ловится и
+        логируется, а пользователь продолжает работать с расчётом в памяти.
+        """
+        if self.storage is None:
+            return
+        try:
+            records = [
+                DocumentRecord(
+                    filename=filename,
+                    content_hash=compute_hash(text.encode("utf-8")),
+                    format="txt",
+                    text=text,
+                )
+                for filename, text in self.documents.items()
+            ]
+            self.storage.save_documents(records)
+            self.storage.save_checkrun(
+                check_date=self.check_date,
+                documents=list(self.documents),
+                fields=[
+                    (
+                        resolution.contract_no,
+                        field_name.value,
+                        None if value.value is None else str(value.value),
+                        value.display,
+                        value.status.value,
+                        value.evidence.filename if value.evidence else None,
+                        value.evidence.clause_no if value.evidence else None,
+                        value.evidence.quote if value.evidence else None,
+                    )
+                    for resolution in self.resolutions
+                    for field_name, value in resolution.fields.items()
+                ],
+            )
+        except (OSError, sqlite3.Error) as exc:
+            logger.warning("Не удалось сохранить комплект в базе: %s", exc)
 
     def document_by_id(self, document_id: str) -> tuple[str, str] | None:
         """Найти документ по его идентификатору.
@@ -388,7 +475,12 @@ def create_app() -> FastAPI:
         description="Проверка условий договоров поставки с проверяемыми основаниями",
         version="0.1.0",
     )
-    application.state.tn = AppState(build_llm_client(settings))
+    storage = Storage(settings.db_path) if settings.db_path else None
+    state = AppState(build_llm_client(settings), storage=storage)
+    # После перезапуска сервера загруженный комплект восстанавливается из
+    # базы: закупщик видит ту же таблицу, что и до перезапуска.
+    state.restore()
+    application.state.tn = state
     templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
 
     @application.get("/", response_class=HTMLResponse)
@@ -505,6 +597,27 @@ def create_app() -> FastAPI:
             "index.html",
             _page_context(application.state.tn),
         )
+
+    @application.get("/api/checkruns")
+    def checkruns() -> list[dict[str, Any]]:
+        """История сверок: когда и по какому комплекту проверяли условия.
+
+        Returns:
+            Список запусков, новые первыми (пустой список, если хранилище
+            выключено).
+        """
+        state: AppState = application.state.tn
+        if state.storage is None:
+            return []
+        return [
+            {
+                "id": run.id,
+                "check_date": run.check_date.isoformat(),
+                "documents": list(run.documents),
+                "created_at": run.created_at,
+            }
+            for run in state.storage.list_checkruns()
+        ]
 
     @application.get("/api/documents")
     def documents() -> list[DocumentReportOut]:

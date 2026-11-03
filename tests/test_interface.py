@@ -86,6 +86,30 @@ class TestTableEvidence:
         assert rows["STN-101"]["needs_review"] is False
 
 
+class TestPenaltyColumn:
+    """Колонка со ставкой неустойки видна на странице."""
+
+    def test_index_shows_penalty_header(self, client: TestClient) -> None:
+        """В таблице есть заголовок про неустойку."""
+        client.post("/api/upload", files=_files())
+        response = client.get("/")
+        assert response.status_code == 200
+        assert "Неустойка" in response.text
+
+    def test_index_shows_penalty_value(self, client: TestClient) -> None:
+        """Значение ставки видно пользователю, а не только в API."""
+        client.post("/api/upload", files=_files())
+        response = client.get("/")
+        assert "0,1%" in response.text
+        assert "0,05%" in response.text
+
+    def test_index_shows_missing_penalty_reason(self, client: TestClient) -> None:
+        """«Нет данных» по неустойке объясняет причину."""
+        client.post("/api/upload", files=_files())
+        response = client.get("/")
+        assert "не установлена" in response.text
+
+
 class TestIndexPage:
     def test_index_links_to_document_anchor(self, client: TestClient) -> None:
         client.post("/api/upload", files=_files())
@@ -112,6 +136,26 @@ class TestIndexPage:
     def test_index_shows_applied_amendment(self, client: TestClient) -> None:
         client.post("/api/upload", files=_files())
         assert "02_amendment_signed.txt" in client.get("/").text
+
+    def test_index_shows_previous_value_source(self, client: TestClient) -> None:
+        """Видно, каким документом изменено значение.
+
+        Требование задания: «Если значение изменено, должно быть понятно,
+        каким документом». Поэтому в таблице показывается и прежнее
+        основание — из какого документа бралась заменённая сумма.
+        """
+        client.post("/api/upload", files=_files())
+        text = client.get("/").text
+        assert "ранее действовало" in text
+        assert "01_contract.txt" in text
+
+    def test_api_table_exposes_superseded_evidence(self, client: TestClient) -> None:
+        """API отдаёт прежние основания для изменённых значений."""
+        client.post("/api/upload", files=_files())
+        rows = client.get("/api/table").json()
+        stn101 = next(row for row in rows if row["contract_no"] == "STN-101")
+        assert stn101["amount_superseded"]
+        assert stn101["amount_superseded"][0]["filename"] == "01_contract.txt"
 
     def test_index_links_to_questions_page(self, client: TestClient) -> None:
         client.post("/api/upload", files=_files())
@@ -280,10 +324,14 @@ class TestPartialUpload:
         assert _counter(text, "Строк в таблице (договоров)") == "0"
 
     def test_proposal_counter_counts_proposals_without_base(self, client: TestClient) -> None:
-        """Письмо и проект остаются предложениями, даже без базового договора."""
+        """Письмо и проект остаются предложениями, даже без базового договора.
+
+        Проект ДС № 2 содержит два предложения (новая сумма и новый срок) —
+        оба показываются, поэтому предложений три, а не два.
+        """
         client.post("/api/upload", files=_partial_files())
         text = client.get("/").text
-        assert _counter(text, "Несогласованных предложений") == "2"
+        assert _counter(text, "Несогласованных предложений") == "3"
 
     def test_page_explains_missing_base_contract(self, client: TestClient) -> None:
         """Названа причина, по которой условия не вычислены."""

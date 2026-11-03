@@ -172,6 +172,10 @@ class FieldValue:
         superseded: Значения, заменённые документом, с их основаниями.
         rejected: Отброшенные кандидаты с причинами.
         method: Способ получения (``rule`` / ``llm``).
+        base_clause_no: Номер пункта **базового договора**, к которому
+            относится значение. Нужен, чтобы второе допсоглашение понимало:
+            «пункт 2.1 договора» переписывает именно сумму, а не срок. При
+            замене значения ссылка на базовый пункт не теряется.
     """
 
     field: FieldName
@@ -183,6 +187,7 @@ class FieldValue:
     superseded: tuple[Evidence, ...] = ()
     rejected: tuple[RejectedCandidate, ...] = ()
     method: str = "rule"
+    base_clause_no: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -254,6 +259,7 @@ class DocumentRole(StrEnum):
     UNLINKED = "unlinked"
     UNRECOGNIZED = "unrecognized"
     MISSING_BASE = "missing_base"
+    DUPLICATE_BASE = "duplicate_base"
 
     @property
     def title_ru(self) -> str:
@@ -266,6 +272,7 @@ class DocumentRole(StrEnum):
             DocumentRole.UNLINKED: "не связан с договором",
             DocumentRole.UNRECOGNIZED: "не распознан",
             DocumentRole.MISSING_BASE: "договор не в комплекте",
+            DocumentRole.DUPLICATE_BASE: "дубль базового договора",
         }[self]
 
 

@@ -48,14 +48,22 @@ class TestInputLimits:
         )
         assert response.status_code == 400
 
-    def test_unsupported_extension_rejected(self) -> None:
-        """Поддерживается только TXT."""
+    def test_broken_binary_document_rejected(self) -> None:
+        """Битый PDF/DOCX отклоняется: 400, а не падение с 500.
+
+        Формат определяется по содержимому, поэтому подделка расширения
+        не помогает пройти проверку.
+        """
         client = TestClient(create_app())
-        response = client.post(
-            "/api/upload",
-            files=[("files", ("doc.pdf", b"%PDF-1.4", "application/pdf"))],
-        )
-        assert response.status_code == 400
+        for name, payload in (
+            ("doc.pdf", b"%PDF-1.4 broken"),
+            ("doc.docx", b"PK\x03\x04 broken"),
+        ):
+            response = client.post(
+                "/api/upload",
+                files=[("files", (name, payload, "application/octet-stream"))],
+            )
+            assert response.status_code == 400
 
     def test_filename_cannot_escape_directory(self) -> None:
         """Имя файла с путём не приводит к выходу за пределы каталога."""

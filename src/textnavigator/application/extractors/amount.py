@@ -36,6 +36,20 @@ _AMOUNT_MARKERS = (
     "цена договора составляет",
 )
 
+#: Базовые признаки стоимости договора — без требования глагола.
+#:
+#: Нужны для случая «Общая стоимость поставки по Договору № STN-901
+#: составляет 1 200 000 рублей»: глагол отделён от маркера номером
+#: договора, но стоимость договора здесь прямо названа.
+_AMOUNT_BASE_MARKERS = (
+    "общая стоимость поставки",
+    "общая стоимость договора",
+    "стоимость поставки",
+    "стоимость договора",
+    "цена договора",
+    "итоговая стоимость",
+)
+
 #: Маркеры, по которым число не является стоимостью договора.
 _REJECT_MARKERS: tuple[tuple[str, str], ...] = (
     (
@@ -63,6 +77,14 @@ _REJECT_MARKERS: tuple[tuple[str, str], ...] = (
 #: Число с разделителями разрядов. Точка в конце запрещена, чтобы «2.1» из
 #: ссылки «Пункт 2.1 договора» не разбиралось как число.
 _NUMBER_RE = re.compile(r"(?<![\d.])(\d[\d\s\u00a0]*(?:,\d{1,2})?)(?![\d.])")
+
+#: Денежный признак: сумма без слов «рублей» в этом же пункте — не сумма.
+#: Иначе «Приложение № 1» превратилось бы в стоимость 1 ₽.
+#: Номер документа перед числом: «№ 1», «№ STN-901», «Д-2026-15».
+#:
+#: Такое число — реквизит, а не денежная величина. Проверяется по символам
+#: перед числом: «№» либо буква/цифра с дефисом (конец идентификатора).
+_REFERENCE_PREFIX_RE = re.compile(r"(?:№\s*|[A-Za-zА-Яа-яЁё0-9]-\s*)$")
 
 #: Денежный признак: сумма без слов «рублей» в этом же пункте — не сумма.
 #: Иначе «Приложение № 1» превратилось бы в стоимость 1 ₽.
@@ -99,6 +121,92 @@ def _strip_clause_refs(text: str) -> str:
         Текст без ссылок на номера пунктов.
     """
     return _CLAUSE_REF_RE.sub(" ", text)
+
+
+def _bind_to_amount_marker(body: str, raw_number: str) -> tuple[Decimal, Decimal | None] | None:
+    """Выбрать денежное число, относящееся к стоимости договора.
+
+    Число определяется **по окружению**, а не «первым числом пункта»:
+
+    - числа-реквизиты отбрасываются («Дополнительное соглашение № 1»,
+      «по Договору № STN-901») — это номера документов, а не суммы;
+    - приоритет у числа, стоящего рядом с маркером стоимости
+      («общая стоимость поставки составляет 1 380 000 рублей»);
+    - остальные числа берутся только при наличии валюты в этом же пункте.
+
+    Args:
+        body: Текст пункта без номера пункта и ссылок на пункты.
+        raw_number: Первое найденное число — используется как запасной
+            кандидат, если окружение не даёт однозначного ответа.
+
+    Returns:
+        Пара ``(сумма, сумма_прописью)`` либо ``None``, если подходящего
+        числа нет.
+    """
+    lowered = body.lower()
+
+    # Позиции маркеров стоимости: конец каждого найденного маркера.
+    marker_ends: list[int] = []
+    for marker in _AMOUNT_MARKERS:
+        position = lowered.find(marker)
+        if position >= 0:
+            marker_ends.append(position + len(marker))
+    marker_ends.sort()
+
+    # Все числа пункта вместе с их позициями.
+    numbers: list[tuple[str, int, int]] = []
+    for match in _NUMBER_RE.finditer(body):
+        prefix = body[: match.start()]
+        # Число-реквизит: перед ним «№» или конец идентификатора («Д-2026-15»).
+        if _REFERENCE_PREFIX_RE.search(prefix):
+            continue
+        numbers.append((match.group(1), match.start(), match.end()))
+
+    if not numbers:
+        return None
+
+    def _has_currency_near(start: int, end: int) -> bool:
+        """Есть ли валюта рядом с числом (в том же пункте)."""
+        window = body[end : end + 40].lower()
+        if any(marker in window for marker in _CURRENCY_MARKERS):
+            return True
+        before = body[max(0, start - 40) : start].lower()
+        return any(marker in before for marker in _CURRENCY_MARKERS)
+
+    # Приоритет 1: число сразу после маркера стоимости.
+    ordered: list[tuple[str, int, int]] = []
+    for number_text, start, end in numbers:
+        if any(marker_end <= start for marker_end in marker_ends):
+            ordered.append((number_text, start, end))
+    # Приоритет 2: остальные числа с валютой рядом.
+    for number_text, start, end in numbers:
+        if (number_text, start, end) in ordered:
+            continue
+        if _has_currency_near(start, end):
+            ordered.append((number_text, start, end))
+
+    if not ordered:
+        return None
+
+    number_text, start, end = ordered[0]
+    tail = body[start:]
+
+    try:
+        digits_value, words_value = parse_money_with_words(tail)
+    except ValueError:
+        return None
+    if digits_value is None:
+        return None
+
+    # Кросс-проверка «цифры и пропись» ищется по всему пункту: пропись стоит
+    # в скобках рядом с числом, которое уже найдено.
+    if words_value is None:
+        try:
+            _, words_value = parse_money_with_words(body)
+        except ValueError:
+            words_value = None
+
+    return digits_value, words_value
 
 
 def _format_money(value: Decimal) -> str:
@@ -156,8 +264,19 @@ class AmountExtractor(BaseExtractor):
             if value is None:
                 continue
 
+            # Значение должно совпадать с числом, относящимся к маркеру
+            # стоимости, а не с первым числом пункта: в «Дополнительное
+            # соглашение № 1. Общая стоимость… 1 380 000 рублей» первое
+            # число — это номер соглашения.
+            bound = _bind_to_amount_marker(body, raw_number)
+            if bound is None:
+                continue
+            value, words_value = bound
+
             reasons: list[str] = []
-            has_amount_marker = any(marker in lowered for marker in _AMOUNT_MARKERS)
+            has_amount_marker = any(
+                marker in lowered for marker in (*_AMOUNT_MARKERS, *_AMOUNT_BASE_MARKERS)
+            )
             for marker, reason in _REJECT_MARKERS:
                 if marker in lowered:
                     reasons.append(reason)

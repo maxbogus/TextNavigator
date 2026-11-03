@@ -12,8 +12,8 @@
   <h2 style="margin-top:0">Загрузка документов</h2>
   <form class="upload" action="/upload" method="post" enctype="multipart/form-data">
     <div>
-      <label for="files">TXT-файлы (договоры, допсоглашения, письма)</label>
-      <input type="file" id="files" name="files" multiple accept=".txt,text/plain" required>
+      <label for="files">Файлы документов: TXT, PDF или DOCX</label>
+      <input type="file" id="files" name="files" multiple accept=".txt,.pdf,.docx,text/plain" required>
     </div>
     <div>
       <label for="check_date">Дата проверки (ДД.ММ.ГГГГ)</label>
@@ -22,7 +22,8 @@
     <button type="submit">Загрузить и пересчитать</button>
   </form>
   <p class="hint">
-    Загружено файлов: {{ documents|length }}. Формат — TXT в UTF-8. Имена файлов
+    Загружено файлов: {{ documents|length }}. Форматы — TXT в UTF-8, PDF и DOCX
+    (текстовый слой; сканы без распознанного текста не поддерживаются). Имена файлов
     не влияют на приоритет документа: он определяется статусом и датой вступления в силу.
   </p>
 </div>
@@ -106,7 +107,7 @@
   <table>
     <thead>
       <tr>
-        <th>Договор</th><th>Поставщик</th><th>Сумма, ₽</th><th>Срок поставки</th><th>Основание</th>
+        <th>Договор</th><th>Поставщик</th><th>Сумма, ₽</th><th>Срок поставки</th><th>Неустойка</th><th>Основание</th>
       </tr>
     </thead>
     <tbody>
@@ -116,6 +117,9 @@
           <strong>{{ row.contract_no }}</strong>
           {% if row.needs_review %}
           <div><span class="status review">нужна проверка</span></div>
+          {% endif %}
+          {% if row.warnings %}
+          <div class="basis reason-line">предупреждений: {{ row.warnings|length }}</div>
           {% endif %}
         </td>
         <td>{{ row.supplier or "—" }}</td>
@@ -134,6 +138,13 @@
             <a href="{{ row.amount_anchor }}">{{ row.amount_basis }}</a>
           </div>
           {% endif %}
+          {% if row.amount_superseded %}
+          <div class="basis">ранее действовало:
+            {% for item in row.amount_superseded %}
+            <a href="{{ item.anchor }}">{{ item.label }}</a>{% if not loop.last %}, {% endif %}
+            {% endfor %}
+          </div>
+          {% endif %}
         </td>
         <td>
           <div class="num">
@@ -148,6 +159,29 @@
           {% if row.deadline_basis %}
           <div class="basis">
             <a href="{{ row.deadline_anchor }}">{{ row.deadline_basis }}</a>
+          </div>
+          {% endif %}
+          {% if row.deadline_superseded %}
+          <div class="basis">ранее действовало:
+            {% for item in row.deadline_superseded %}
+            <a href="{{ item.anchor }}">{{ item.label }}</a>{% if not loop.last %}, {% endif %}
+            {% endfor %}
+          </div>
+          {% endif %}
+        </td>
+        <td>
+          <div class="num">
+            {{ row.penalty }}
+            <span class="status {{ row.penalty_status.value }}">{{ row.penalty_status.value }}</span>
+          </div>
+          {% if row.penalty_quote %}
+          <div class="basis quote-line">«{{ row.penalty_quote }}»</div>
+          {% elif row.penalty_reason %}
+          <div class="basis">{{ row.penalty_reason }}</div>
+          {% endif %}
+          {% if row.penalty_basis %}
+          <div class="basis">
+            <a href="{{ row.penalty_anchor }}">{{ row.penalty_basis }}</a>
           </div>
           {% endif %}
         </td>

@@ -40,22 +40,27 @@ contracts:
     supplier: "ООО «Вектор Прибор»"
     amount: "1380000"
     deadline: "2026-04-30"
+    penalty: "0.1"
     amount_basis: "02_amendment_signed.txt"
     deadline_basis: "02_amendment_signed.txt"
+    penalty_basis: "01_contract.txt"
     applied_amendments: ["02_amendment_signed.txt"]
     proposals: ["06_amendment_draft.txt"]
   - contract_no: "STN-102"
     supplier: "ООО «Контур Электро»"
     amount: "840000"
     deadline: "2026-03-20"
+    penalty: "0.05"
     amount_basis: "03_contract.txt"
     deadline_basis: "03_contract.txt"
+    penalty_basis: "03_contract.txt"
     applied_amendments: []
     proposals: ["05_supplier_email.txt"]
   - contract_no: "STN-103"
     supplier: "ООО «ПромСнаб Сервис»"
     amount: null          # стоимость в отсутствующем приложении № 1
     deadline: "2026-04-30"
+    penalty: null         # ставка неустойки в тексте не установлена
     amount_basis: "04_contract.txt"
     deadline_basis: "04_contract.txt"
     applied_amendments: []

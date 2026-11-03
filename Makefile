@@ -15,10 +15,12 @@ PORT ?= 8000
 DOCKER ?= docker
 IMAGE ?= textnavigator:local
 DOCKER_PORT ?= 8000
+#: Именованный volume с базой SQLite: переживает пересборку образа.
+DOCKER_VOLUME ?= textnavigator-data
 
 .PHONY: help install run serve demo test test-unit test-integration test-security \
         lint format typecheck eval eval-control docs-sync docs-check check clean \
-        docker-build docker-run docker-up docker-down docker-logs
+        docker-build docker-run docker-up docker-down docker-logs docker-db-reset
 
 # ---------------------------------------------------------------------------
 # HELP
@@ -81,15 +83,23 @@ docker-build: ## Собрать образ textnavigator:local
 	$(DOCKER) build -t $(IMAGE) .
 
 docker-run: ## Запустить контейнер в foreground на порту DOCKER_PORT
-	$(DOCKER) run --rm -p $(DOCKER_PORT):8000 --name textnavigator $(IMAGE)
+	$(DOCKER) run --rm -p $(DOCKER_PORT):8000 --name textnavigator \
+		-v $(DOCKER_VOLUME):/app/data $(IMAGE)
 
-docker-up: docker-build ## Собрать и запустить в фоне
+docker-up: docker-build ## Собрать и запустить в фоне (с volume для базы)
 	$(DOCKER) rm -f textnavigator 2>/dev/null || true
-	$(DOCKER) run -d -p $(DOCKER_PORT):8000 --name textnavigator $(IMAGE)
+	$(DOCKER) run -d -p $(DOCKER_PORT):8000 --name textnavigator \
+		-v $(DOCKER_VOLUME):/app/data $(IMAGE)
 	@echo "TextNavigator: http://127.0.0.1:$(DOCKER_PORT)"
+	@echo "База (SQLite) в volume $(DOCKER_VOLUME)"
 
-docker-down: ## Остановить и удалить контейнер
+docker-down: ## Остановить и удалить контейнер (volume с базой сохраняется)
 	$(DOCKER) rm -f textnavigator 2>/dev/null || true
+
+docker-db-reset: ## Удалить volume с базой (данные будут потеряны)
+	$(DOCKER) rm -f textnavigator 2>/dev/null || true
+	$(DOCKER) volume rm $(DOCKER_VOLUME) 2>/dev/null || true
+	@echo "Volume $(DOCKER_VOLUME) удалён."
 
 docker-logs: ## Логи контейнера
 	$(DOCKER) logs -f textnavigator

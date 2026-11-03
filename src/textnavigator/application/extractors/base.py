@@ -95,6 +95,31 @@ class BaseExtractor:
             )
             for candidate in rejected
         )
+
+        # Конфликт: два принятых кандидата с **разными** значениями.
+        # Требование задания: «Если надежно разрешить ситуацию не удалось,
+        # явно показывать необходимость проверки». Молча брать первое — значит
+        # выдумать договор, поэтому значение помечается как требующее проверки,
+        # а расхождение видно пользователю.
+        distinct = {candidate.value for candidate in accepted}
+        if len(distinct) > 1:
+            others = sorted(
+                {candidate.display for candidate in accepted if candidate.value != best.value}
+            )
+            return FieldValue(
+                field=self.field,
+                value=best.value,
+                display=best.display,
+                status=FieldStatus.REVIEW,
+                reason=(
+                    "в тексте несколько разных значений ("
+                    + ", ".join([best.display, *others])
+                    + ") — требуется ручная проверка"
+                ),
+                evidence=self._evidence(best, clauses),
+                rejected=rejected_candidates,
+            )
+
         return FieldValue(
             field=self.field,
             value=best.value,

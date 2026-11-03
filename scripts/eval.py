@@ -25,7 +25,7 @@ import sys
 import time
 from dataclasses import dataclass, field
 from datetime import date
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
@@ -148,6 +148,29 @@ def _normalize_amount(value: Any) -> str | None:
     return digits or None
 
 
+def _normalize_percent(value: Any) -> str | None:
+    """Привести процент к каноническому виду.
+
+    Args:
+        value: Значение из системы или эталона.
+
+    Returns:
+        Каноническая строка процента (``0,1%`` и ``0.1`` → ``0.1``) либо
+        ``None``.
+    """
+    if value is None:
+        return None
+    if isinstance(value, Decimal):
+        return str(value.normalize())
+    text = str(value).strip().replace("%", "").replace(",", ".").strip()
+    if not text:
+        return None
+    try:
+        return str(Decimal(text).normalize())
+    except InvalidOperation:
+        return None
+
+
 def _normalize_date(value: Any) -> str | None:
     """Привести дату к каноническому виду ``ГГГГ-ММ-ДД``.
 
@@ -186,6 +209,7 @@ def _m1_field_accuracy(metrics: Metrics, resolutions: list[Any], gold: dict[str,
             (FieldName.AMOUNT, "amount"),
             (FieldName.DELIVERY_DEADLINE, "deadline"),
             (FieldName.SUPPLIER, "supplier"),
+            (FieldName.PENALTY_RATE, "penalty"),
         ):
             total += 1
             actual = resolution.fields.get(field_name) if resolution else None
@@ -195,6 +219,8 @@ def _m1_field_accuracy(metrics: Metrics, resolutions: list[Any], gold: dict[str,
                 got = _normalize_amount(actual_value)
             elif field_name is FieldName.DELIVERY_DEADLINE:
                 got = _normalize_date(actual_value)
+            elif field_name is FieldName.PENALTY_RATE:
+                got = _normalize_percent(actual_value)
             else:
                 got = str(actual_value) if actual_value is not None else None
 
@@ -203,6 +229,8 @@ def _m1_field_accuracy(metrics: Metrics, resolutions: list[Any], gold: dict[str,
                 want = _normalize_amount(want)
             elif field_name is FieldName.DELIVERY_DEADLINE:
                 want = _normalize_date(want)
+            elif field_name is FieldName.PENALTY_RATE:
+                want = _normalize_percent(want)
 
             ok = got == want
             correct += int(ok)
@@ -351,10 +379,27 @@ def _m3_status(metrics: Metrics, documents: list[tuple[str, str]], gold: dict[st
     proposal_recall = 0
     proposal_total = 0
 
+    # Тип каждого документа по **исходному содержанию**: письмо остаётся
+    # письмом, даже если резолвер по ошибке принял его за допсоглашение.
+    kinds_by_filename: dict[str, str] = {}
+    for filename, text in documents:
+        kinds_by_filename[filename] = classify_document(text, source_name=filename).kind.value
+
     for resolution in resolutions:
         for amendment in resolution.amendments:
             applied_total += 1
-            if not amendment.signed or amendment.effective_date is None:
+            # Применённым считается только документ, который прошёл **полный**
+            # фильтр: подписан сторонами, имеет дату вступления в силу не позже
+            # даты проверки и по содержанию является допсоглашением. Раньше
+            # проверялись только подпись и дата — письмо, принятое за
+            # допсоглашение, такую проверку проходило и меняло условия при
+            # метрике 0.0 %.
+            source_kind = kinds_by_filename.get(amendment.filename, amendment.kind.value)
+            if (
+                not amendment.signed
+                or amendment.effective_date is None
+                or source_kind != "amendment"
+            ):
                 false_apply += 1
         expected_proposals = {
             row["contract_no"]: set(row["proposals"]) for row in gold["contracts"]
@@ -439,18 +484,21 @@ def _m4_no_data(
         if resolution is None:
             continue
         amount = resolution.fields.get(FieldName.AMOUNT)
-        if amount is not None:
-            all_values += 1
-            if amount.status is FieldStatus.MISSING:
-                empty_total += 1
-                empty_ok += int(expected.get("amount") is None)
+        if amount is not None and amount.status is FieldStatus.MISSING:
+            empty_total += 1
+            empty_ok += int(expected.get("amount") is None)
 
         # Не выдумано: значение должно встречаться в корпусе документов.
-        # Деньги сверяем в виде цифр без разделителей, даты — в виде ДД.ММ.ГГГГ.
+        # Деньги сверяем в виде цифр без разделителей, проценты — в виде
+        # десятичной записи с запятой («0,1%»), даты — в виде ДД.ММ.ГГГГ.
         for value in resolution.fields.values():
             if value.value is None or isinstance(value.value, str):
                 continue
-            if isinstance(value.value, Decimal):
+            all_values += 1
+            if value.field is FieldName.PENALTY_RATE:
+                decimal_form = str(value.value.normalize()).replace(".", ",")
+                found = decimal_form in corpus_flat
+            elif isinstance(value.value, Decimal):
                 digits = re.sub(r"[^\d]", "", str(value.value))
                 found = digits in corpus_flat
             else:
@@ -788,7 +836,9 @@ def main(argv: list[str] | None = None) -> int:
     for name in failed:
         print(f"  FAIL: {name} = {metrics.values[name]:.3f} (цель {metrics.targets[name]:g})")
     print(f"Отчёт: {out_dir / 'EVAL.md'}")
-    return 0
+    # Ненулевой код при провале метрик: иначе гейт `make check` не ломается
+    # на регрессии качества и «зелёная» сборка ничего не значит.
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

@@ -73,27 +73,34 @@ def _format_table(resolutions: list[Any]) -> str:
     Returns:
         Таблица для stdout.
     """
-    header = f"{'Договор':<12} {'Поставщик':<26} {'Сумма':<16} {'Срок поставки':<16} Основание\n"
-    separator = "-" * 116 + "\n"
+    header = (
+        f"{'Договор':<12} {'Поставщик':<26} {'Сумма':<16} {'Срок поставки':<16} "
+        f"{'Неустойка':<12} Основание\n"
+    )
+    separator = "-" * 130 + "\n"
     lines = [header, separator]
 
     for resolution in resolutions:
         amount = resolution.fields.get(FieldName.AMOUNT)
         deadline = resolution.fields.get(FieldName.DELIVERY_DEADLINE)
+        penalty = resolution.fields.get(FieldName.PENALTY_RATE)
 
         amount_display = amount.display if amount else "нет данных"
         deadline_display = deadline.display if deadline else "нет данных"
+        penalty_display = penalty.display if penalty else "нет данных"
 
         basis = ""
         if amount and amount.evidence:
             basis = amount.evidence.filename
         elif deadline and deadline.evidence:
             basis = deadline.evidence.filename
+        elif penalty and penalty.evidence:
+            basis = penalty.evidence.filename
 
         supplier = resolution.supplier or "—"
         lines.append(
             f"{resolution.contract_no:<12} {supplier:<26} {amount_display:<16} "
-            f"{deadline_display:<16} {basis}\n"
+            f"{deadline_display:<16} {penalty_display:<12} {basis}\n"
         )
 
         if amount and amount.superseded:

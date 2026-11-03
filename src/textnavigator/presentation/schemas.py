@@ -177,6 +177,12 @@ class TableRow(BaseModel):
         amount_status: Статус суммы.
         deadline: Срок поставки (отображение).
         deadline_status: Статус срока.
+        penalty: Ставка неустойки (отображение).
+        penalty_status: Статус ставки неустойки.
+        penalty_basis: Файл-основание ставки.
+        penalty_anchor: Ссылка для перехода к абзацу со ставкой.
+        penalty_quote: Точная цитата, из которой взята ставка.
+        penalty_reason: Пояснение статуса ставки.
         amount_basis: Файл-основание суммы.
         deadline_basis: Файл-основание срока.
         amount_anchor: Ссылка для перехода к абзацу с суммой.
@@ -188,6 +194,9 @@ class TableRow(BaseModel):
         rejected: Отклонённые кандидаты с причинами.
         applied_amendments: Применённые допсоглашения.
         needs_review: Требует ли ручной проверки.
+        amount_superseded: Прежние основания суммы (если значение менялось).
+        deadline_superseded: Прежние основания срока (если значение менялось).
+        warnings: Предупреждения о неоднозначностях.
     """
 
     contract_no: str
@@ -204,10 +213,18 @@ class TableRow(BaseModel):
     deadline_quote: str | None = None
     amount_reason: str | None = None
     deadline_reason: str | None = None
+    penalty: str = "нет данных"
+    penalty_status: FieldStatus = FieldStatus.MISSING
+    penalty_basis: str | None = None
+    penalty_anchor: str | None = None
+    penalty_quote: str | None = None
+    penalty_reason: str | None = None
     rejected: list[RejectedCandidateOut] = Field(default_factory=list)
     applied_amendments: list[str] = Field(default_factory=list)
     needs_review: bool = False
     warnings: list[str] = Field(default_factory=list)
+    amount_superseded: list[EvidenceOut] = Field(default_factory=list)
+    deadline_superseded: list[EvidenceOut] = Field(default_factory=list)
 
 
 class UploadResult(BaseModel):

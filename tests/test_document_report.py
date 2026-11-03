@@ -36,6 +36,53 @@ def load_all() -> list[tuple[str, str]]:
     return [(path.name, path.read_text(encoding="utf-8")) for path in sorted(DOCS.glob("*.txt"))]
 
 
+class TestDuplicateBaseContract:
+    """Два файла с одним номером договора: ни один не теряется.
+
+    Регрессия: лишний базовый договор молча выпадал из реестра. Это
+    противоречит правилу «ни один загруженный документ не теряется» и
+    сценарию задания «загрузим новый договор того же общего формата».
+    """
+
+    def test_duplicate_base_is_not_lost(self) -> None:
+        """Оба файла с одним номером попадают в реестр."""
+        text = (DOCS / "03_contract.txt").read_text(encoding="utf-8")
+        documents = [
+            ("03_contract.txt", text),
+            ("03_contract_copy.txt", text.replace("Предмет:", "Предмет (копия):")),
+        ]
+        analysis = analyze_all(documents, check_date=CHECK_DATE)
+
+        reported = {report.filename for report in analysis.documents}
+        assert reported == {"03_contract.txt", "03_contract_copy.txt"}
+
+    def test_duplicate_base_has_explicit_reason(self) -> None:
+        """Дубль помечен и объяснён: какой файл взят в расчёт."""
+        text = (DOCS / "03_contract.txt").read_text(encoding="utf-8")
+        documents = [
+            ("03_contract.txt", text),
+            ("03_contract_copy.txt", text.replace("Предмет:", "Предмет (копия):")),
+        ]
+        analysis = analyze_all(documents, check_date=CHECK_DATE)
+
+        duplicate = next(
+            report for report in analysis.documents if report.filename == "03_contract_copy.txt"
+        )
+        assert duplicate.role is DocumentRole.DUPLICATE_BASE
+        assert duplicate.reason is not None
+        assert "03_contract.txt" in duplicate.reason
+
+    def test_duplicate_does_not_create_second_table_row(self) -> None:
+        """Дубль не плодит вторую строку таблицы по тому же договору."""
+        text = (DOCS / "03_contract.txt").read_text(encoding="utf-8")
+        documents = [
+            ("03_contract.txt", text),
+            ("03_contract_copy.txt", text.replace("Предмет:", "Предмет (копия):")),
+        ]
+        analysis = analyze_all(documents, check_date=CHECK_DATE)
+        assert len(analysis.resolutions) == 1
+
+
 class TestDocumentRegistry:
     def test_every_uploaded_document_has_a_report(self) -> None:
         """Каждый загруженный файл присутствует в реестре — ни один не теряется."""

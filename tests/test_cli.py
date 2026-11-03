@@ -50,13 +50,23 @@ class TestMain:
             "STN-103",
         }
         assert len(payload["documents"]) == 6
-        assert len(payload["proposals"]) == 2
+        # Проект ДС № 2 предлагает и новую сумму, и новый срок — два
+        # предложения; плюс предложение из письма.
+        assert len(payload["proposals"]) == 3
 
     def test_missing_folder_returns_error(self) -> None:
         assert main(["run", "/tmp/no-such-folder-xyz"]) == 2
 
 
 class TestDocumentRegistryOutput:
+    def test_run_prints_penalty_rate(self, capsys: object) -> None:
+        """Headless-таблица показывает ставку неустойки."""
+        main(["run", str(DOCS), "--check-date", "2026-03-10"])
+        captured = capsys.readouterr()  # type: ignore[attr-defined]
+        assert "Неустойка" in captured.out
+        assert "0,1%" in captured.out
+        assert "0,05%" in captured.out
+
     def test_run_prints_document_registry(self, capsys: object) -> None:
         """Headless-прогон печатает реестр загруженных документов."""
         main(["run", str(DOCS), "--check-date", "2026-03-10"])

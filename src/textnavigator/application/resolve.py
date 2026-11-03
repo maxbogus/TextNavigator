@@ -26,12 +26,13 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 
 from textnavigator.application.classify import classify_document
 from textnavigator.application.extractors.amount import extract_amount
 from textnavigator.application.extractors.deadline import extract_deadline
+from textnavigator.application.extractors.penalty import extract_penalty
 from textnavigator.domain.entities import (
     Analysis,
     Applicability,
@@ -77,7 +78,11 @@ _PROPOSAL_CLAUSE_MARKERS = (
 #:
 #: Поставщик сюда не входит: он извлекается из шапки документа, а не из
 #: условий, — подменять его догадкой модели нельзя.
-_LLM_FALLBACK_FIELDS = (FieldName.AMOUNT, FieldName.DELIVERY_DEADLINE)
+_LLM_FALLBACK_FIELDS = (
+    FieldName.AMOUNT,
+    FieldName.DELIVERY_DEADLINE,
+    FieldName.PENALTY_RATE,
+)
 
 
 @dataclass(slots=True)
@@ -164,7 +169,30 @@ def _with_document(value: FieldValue, document: LoadedDocument) -> FieldValue:
         superseded=value.superseded,
         rejected=rejected,
         method=value.method,
+        base_clause_no=value.base_clause_no,
     )
+
+
+def _with_base_clause(value: FieldValue) -> FieldValue:
+    """Запомнить номер пункта базового договора, к которому относится значение.
+
+    По нему резолвер понимает, какое условие переписывает допсоглашение:
+    «Пункт 2.1 договора изложить в следующей редакции» — это сумма, а не
+    срок поставки. Номер берётся из основания — цитаты, по которой значение
+    было извлечено.
+
+    Args:
+        value: Извлечённое значение.
+
+    Returns:
+        Значение с заполненным ``base_clause_no``.
+    """
+    if value.base_clause_no is not None:
+        return value
+    clause_no = value.evidence.clause_no if value.evidence is not None else None
+    if clause_no is None:
+        return value
+    return replace(value, base_clause_no=clause_no)
 
 
 def _extract_fields(
@@ -184,11 +212,15 @@ def _extract_fields(
 
     amount = extract_amount(document.clauses)
     if amount is not None:
-        fields[FieldName.AMOUNT] = _with_document(amount, document)
+        fields[FieldName.AMOUNT] = _with_base_clause(_with_document(amount, document))
 
     deadline = extract_deadline(document.clauses)
     if deadline is not None:
-        fields[FieldName.DELIVERY_DEADLINE] = _with_document(deadline, document)
+        fields[FieldName.DELIVERY_DEADLINE] = _with_base_clause(_with_document(deadline, document))
+
+    penalty = extract_penalty(document.clauses)
+    if penalty is not None:
+        fields[FieldName.PENALTY_RATE] = _with_base_clause(_with_document(penalty, document))
 
     if document.meta.supplier:
         fields[FieldName.SUPPLIER] = FieldValue(
@@ -323,52 +355,113 @@ def _amendment_applicability(
     )
 
 
-def _proposal_from(document: LoadedDocument, reason: str) -> Proposal:
-    """Собрать предложение об изменении условий из документа.
+def _describe_proposal(clause_text: str) -> str:
+    """Описать, что именно предлагается изменить.
+
+    Args:
+        clause_text: Текст пункта с предложением.
+
+    Returns:
+        Человекочитаемое описание предложения.
+    """
+    lowered = clause_text.lower()
+    if "стоимост" in lowered:
+        return "предлагается изменить стоимость поставки"
+    if "срок" in lowered and ("перенес" in lowered or "измен" in lowered or "установ" in lowered):
+        return "предлагается изменить срок поставки"
+    if "неустойк" in lowered:
+        return "предлагается изменить ставку неустойки"
+    return "предлагается изменение условий договора"
+
+
+def _proposals_from(document: LoadedDocument, reason: str) -> list[Proposal]:
+    """Собрать предложения об изменении условий из документа.
+
+    В одном документе может быть несколько предложений — проект ДС № 2
+    предлагает и новую сумму, и новый срок. Раньше показывалось только
+    первое, и второе предложение терялось. Поэтому предложение собирается из
+    **каждого** пункта, который предлагает изменение.
 
     Args:
         document: Документ с предложением.
         reason: Почему предложение не применено.
 
     Returns:
-        Предложение для панели «несогласованные изменения».
+        Список предложений для панели «несогласованные изменения».
     """
-    evidence: Evidence | None = None
+    proposals: list[Proposal] = []
+    seen: set[str] = set()
+
     for clause in document.clauses:
-        if any(marker in clause.text.lower() for marker in _PROPOSAL_CLAUSE_MARKERS):
-            evidence = _rebind_evidence(
-                Evidence(
-                    document_id="",
-                    filename="",
-                    paragraph_index=clause.index,
-                    clause_no=clause.clause_no,
-                    quote=clause.text.strip(),
-                    start=clause.start,
-                    end=clause.end,
-                ),
-                document,
+        lowered = clause.text.lower()
+        if not any(marker in lowered for marker in _PROPOSAL_CLAUSE_MARKERS):
+            continue
+
+        evidence = _rebind_evidence(
+            Evidence(
+                document_id="",
+                filename="",
+                paragraph_index=clause.index,
+                clause_no=clause.clause_no,
+                quote=clause.text.strip(),
+                start=clause.start,
+                end=clause.end,
+            ),
+            document,
+        )
+        description = _describe_proposal(clause.text)
+        # Одно и то же предложение может встретиться в двух пунктах
+        # (например, «предлагается изменить» и «предлагается перенести») —
+        # показываем его один раз.
+        key = f"{description}|{clause.text.strip()[:80]}"
+        if key in seen:
+            continue
+        seen.add(key)
+
+        proposals.append(
+            Proposal(
+                document_id=document.meta.document_id,
+                filename=document.meta.filename,
+                contract_no=document.meta.contract_no,
+                description=description,
+                applicability=Applicability.DOES_NOT_APPLY,
+                reason=reason,
+                evidence=evidence,
             )
-            break
+        )
 
-    lowered = document.text.lower()
-    if "предлагается изменить общую стоимость" in lowered:
-        description = "предлагается изменить стоимость поставки"
-    elif "предлагается изменить срок поставки" in lowered:
-        description = "предлагается изменить срок поставки"
-    elif "предлагаем перенести срок поставки" in lowered:
-        description = "предлагается перенести срок поставки"
-    else:
-        description = "предлагается изменение условий договора"
+    if proposals:
+        return proposals
 
-    return Proposal(
-        document_id=document.meta.document_id,
-        filename=document.meta.filename,
-        contract_no=document.meta.contract_no,
-        description=description,
-        applicability=Applicability.DOES_NOT_APPLY,
-        reason=reason,
-        evidence=evidence,
-    )
+    # Явных маркеров нет, но документ всё равно о предложении: показываем
+    # его целиком, чтобы предложение не потерялось.
+    fallback_evidence: Evidence | None = None
+    clauses = document.clauses
+    if clauses:
+        first = clauses[0]
+        fallback_evidence = _rebind_evidence(
+            Evidence(
+                document_id="",
+                filename="",
+                paragraph_index=first.index,
+                clause_no=first.clause_no,
+                quote=first.text.strip(),
+                start=first.start,
+                end=first.end,
+            ),
+            document,
+        )
+    return [
+        Proposal(
+            document_id=document.meta.document_id,
+            filename=document.meta.filename,
+            contract_no=document.meta.contract_no,
+            description="предлагается изменение условий договора",
+            applicability=Applicability.DOES_NOT_APPLY,
+            reason=reason,
+            evidence=fallback_evidence,
+        )
+    ]
 
 
 def _supersede(base: FieldValue, amendment: FieldValue) -> FieldValue:
@@ -407,6 +500,9 @@ def _supersede(base: FieldValue, amendment: FieldValue) -> FieldValue:
         superseded=superseded,
         rejected=amendment.rejected or base.rejected,
         method=amendment.method,
+        # Номер пункта базового договора сохраняется: по нему следующее
+        # допсоглашение понимает, какое именно условие переписывается.
+        base_clause_no=base.base_clause_no or base_clause,
     )
 
 
@@ -438,12 +534,34 @@ def resolve_contract(
     )
     resolution.fields = _extract_fields(base, llm_client)
 
-    for amendment in amendments:
+    # Поле, требующее проверки, — повод поднять флаг на всё условие:
+    # закупщик должен увидеть, что значение неоднозначно.
+    for field_name, field_value in resolution.fields.items():
+        if field_value.status is FieldStatus.REVIEW:
+            resolution.needs_review = True
+            resolution.warnings.append(
+                f"{field_name.title_ru}: {field_value.reason or 'требуется проверка'}"
+            )
+
+    # Дополнительные соглашения применяются **по возрастанию даты вступления
+    # в силу**, а не в порядке загрузки файлов. Иначе один и тот же комплект
+    # давал бы разный результат в зависимости от того, какой файл загружен
+    # первым — скрытая зависимость от порядка, которую требование задания
+    # («дата загрузки не определяет приоритет») запрещает.
+    ordered_amendments = sorted(
+        amendments,
+        key=lambda item: (
+            item.meta.effective_date or date.max,
+            item.meta.filename,
+        ),
+    )
+
+    for amendment in ordered_amendments:
         applicability, reason = _amendment_applicability(amendment, check_date)
 
         if applicability is not Applicability.APPLIES:
             if applicability is Applicability.DOES_NOT_APPLY:
-                resolution.proposals.append(_proposal_from(amendment, reason))
+                resolution.proposals.extend(_proposals_from(amendment, reason))
             else:
                 resolution.warnings.append(f"{amendment.meta.filename}: {reason}")
                 resolution.needs_review = True
@@ -461,11 +579,21 @@ def resolve_contract(
             # Перекрытие по номеру пункта: ДС переписывает конкретный пункт.
             if (
                 target_refs
-                and base_value.evidence is not None
-                and base_value.evidence.clause_no not in target_refs
+                and base_value.base_clause_no is not None
+                and base_value.base_clause_no not in target_refs
             ):
                 continue
             resolution.fields[field_name] = _supersede(base_value, amendment_value)
+
+    # Значение из допсоглашения тоже может требовать проверки.
+    for field_name, field_value in resolution.fields.items():
+        if field_value.status is FieldStatus.REVIEW and not any(
+            warning.startswith(field_name.title_ru) for warning in resolution.warnings
+        ):
+            resolution.needs_review = True
+            resolution.warnings.append(
+                f"{field_name.title_ru}: {field_value.reason or 'требуется проверка'}"
+            )
 
     for document in proposals:
         applicability, reason = _amendment_applicability(document, check_date)
@@ -476,7 +604,7 @@ def resolve_contract(
             )
             resolution.needs_review = True
             continue
-        resolution.proposals.append(_proposal_from(document, reason))
+        resolution.proposals.extend(_proposals_from(document, reason))
 
     return resolution
 
@@ -537,7 +665,12 @@ def analyze_all(
     """
     loaded = _load(documents)
 
-    bases: dict[str, LoadedDocument] = {}
+    # Базовые договоры хранятся списком: в комплекте может оказаться
+    # несколько файлов с одним номером договора (например, договор и его
+    # скан). Раньше лишний файл молча терялся — а по требованию задания
+    # «ни один загруженный документ не теряется» он обязан попасть в
+    # реестр с объяснением.
+    bases: dict[str, list[LoadedDocument]] = {}
     amendments: dict[str, list[LoadedDocument]] = {}
     proposal_docs: dict[str, list[LoadedDocument]] = {}
     unlinked: list[LoadedDocument] = []
@@ -547,7 +680,7 @@ def analyze_all(
         if meta.contract_no is None:
             unlinked.append(document)
         elif meta.kind is DocumentKind.CONTRACT:
-            bases.setdefault(meta.contract_no, document)
+            bases.setdefault(meta.contract_no, []).append(document)
         elif meta.kind is DocumentKind.AMENDMENT:
             amendments.setdefault(meta.contract_no, []).append(document)
         else:
@@ -564,7 +697,8 @@ def analyze_all(
     all_contracts = sorted(set(bases) | set(amendments) | set(proposal_docs))
 
     for contract_no in all_contracts:
-        base = bases.get(contract_no)
+        base_documents = bases.get(contract_no, [])
+        base = base_documents[0] if base_documents else None
         if base is None:
             # Документы относятся к договору, которого в комплекте нет.
             # Номер договора в тексте есть, поэтому документ связан с
@@ -589,7 +723,7 @@ def analyze_all(
                     report_reason = f"не применено: {proposal_reason}"
                     # Предложение показывается пользователю, даже когда строки
                     # таблицы по этому договору нет.
-                    orphan_proposals.append(_proposal_from(document, proposal_reason))
+                    orphan_proposals.extend(_proposals_from(document, proposal_reason))
                 else:
                     role = DocumentRole.MISSING_BASE
                     detail = f"договор {contract_no} отсутствует в комплекте — условия не вычислены"
@@ -623,6 +757,23 @@ def analyze_all(
                 f"строка таблицы {contract_no}: действующие условия договора",
             )
         )
+
+        # Второй и последующие файлы с тем же номером договора: условия не
+        # применяются (иначе какой из двух файлов считать базовым?), но
+        # документ виден в реестре с причиной.
+        for duplicate in base_documents[1:]:
+            reports.append(
+                _build_report(
+                    duplicate,
+                    DocumentRole.DUPLICATE_BASE,
+                    contract_no,
+                    f"дубль базового договора {contract_no}: условия не применяются",
+                    reason=(
+                        f"не применено: в комплекте несколько базовых договоров с номером "
+                        f"{contract_no}; в расчёт взят {base.meta.filename}"
+                    ),
+                )
+            )
 
         # Каждый документ обрабатывается ровно один раз: иначе он попал бы
         # в реестр дважды — из resolution.proposals и из своей группы.

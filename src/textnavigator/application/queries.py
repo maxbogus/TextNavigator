@@ -31,6 +31,7 @@ _CONTRACT_RE = re.compile(r"\b(STN-\d{1,6})\b", re.IGNORECASE)
 #: Ключевые слова, по которым определяется запрашиваемое условие.
 _AMOUNT_WORDS = ("сумм", "стоимост", "цена", "сколько стоит", "сколько заплатим")
 _DEADLINE_WORDS = ("срок", "поставк", "когда", "дата поставки")
+_PENALTY_WORDS = ("неустойк", "пеня", "штраф", "процент")
 
 
 @dataclass(frozen=True, slots=True)
@@ -169,20 +170,24 @@ def _answer_early_delivery(resolutions: list[Resolution], cutoff: date) -> Answe
     early: list[str] = []
     evidence: list[Evidence] = []
     disagreements: list[str] = []
+    other_disagreements: list[str] = []
+    early_contracts: set[str] = set()
 
     for resolution in resolutions:
         deadline = resolution.fields.get(FieldName.DELIVERY_DEADLINE)
-        if deadline is None or deadline.value is None:
-            continue
-        if not isinstance(deadline.value, date):
-            continue
-        if deadline.value >= cutoff:
-            continue
+        is_early = (
+            deadline is not None and isinstance(deadline.value, date) and deadline.value < cutoff
+        )
+        if is_early and deadline is not None:
+            early.append(f"{resolution.contract_no} — {deadline.display}")
+            early_contracts.add(resolution.contract_no)
+            if deadline.evidence is not None:
+                evidence.append(deadline.evidence)
 
-        early.append(f"{resolution.contract_no} — {deadline.display}")
-        if deadline.evidence is not None:
-            evidence.append(deadline.evidence)
-
+        # Несогласованные изменения срока показываются по **всем** договорам,
+        # а не только по тем, чей срок уже наступил: вопрос спрашивает «есть ли
+        # несогласованные изменения срока», и проект ДС со сроком 10.05.2026 —
+        # такой же ответ, как письмо со сроком 27.03.2026.
         for proposal in resolution.proposals:
             description = proposal.description.lower()
             if "срок" not in description and "перенос" not in description:
@@ -191,10 +196,11 @@ def _answer_early_delivery(resolutions: list[Resolution], cutoff: date) -> Answe
             # помогает закупщику сравнить «действующий срок» и «предлагаемый».
             proposed = _proposed_date(proposal.evidence.quote if proposal.evidence else "")
             detail = f"на {proposed}" if proposed else ""
-            disagreements.append(
-                f"{resolution.contract_no}: {proposal.description} {detail} "
-                f"({proposal.filename}) — {proposal.reason}"
-            )
+            entry = f"{proposal.description} {detail} ({proposal.filename}) — {proposal.reason}"
+            if resolution.contract_no in early_contracts:
+                disagreements.append(f"{resolution.contract_no}: {entry}")
+            else:
+                other_disagreements.append(entry)
             if proposal.evidence is not None:
                 evidence.append(proposal.evidence)
 
@@ -203,8 +209,10 @@ def _answer_early_delivery(resolutions: list[Resolution], cutoff: date) -> Answe
     else:
         text = f"Ни по одному договору поставка не запланирована раньше {cutoff:%d.%m.%Y}."
 
-    if disagreements:
-        text = f"{text}\nНесогласованные изменения срока: " + "; ".join(disagreements) + "."
+    if disagreements or other_disagreements:
+        text = f"{text}\nНесогласованные изменения срока: "
+        parts = [*disagreements, *other_disagreements]
+        text += "; ".join(parts) + "."
     else:
         text = f"{text} Несогласованных изменений срока не найдено."
 
@@ -292,6 +300,8 @@ def answer_query(resolutions: list[Resolution], query: str) -> Answer | None:
     field: FieldName | None = None
     if any(word in text for word in _AMOUNT_WORDS):
         field = FieldName.AMOUNT
+    elif any(word in text for word in _PENALTY_WORDS):
+        field = FieldName.PENALTY_RATE
     elif any(word in text for word in _DEADLINE_WORDS):
         field = FieldName.DELIVERY_DEADLINE
 
