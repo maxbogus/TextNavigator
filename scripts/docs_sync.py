@@ -33,6 +33,7 @@ REPORTED_METRICS = (
     "M1.5 «Договор целиком верен»",
     "M2.1 Citation verifiability",
     "M3.3 False-apply rate (неподписанных применено)",
+    "M3.5 Документы без потерь",
     "M4.2 Non-hallucination rate",
     "M5.1 Naive baseline accuracy",
     "M6.1 Golden QA (4 вопроса)",
@@ -44,6 +45,7 @@ TITLES = {
     "M1.5 «Договор целиком верен»": "Договоров с полностью верной строкой",
     "M2.1 Citation verifiability": "Цитат, дословно найденных в исходнике",
     "M3.3 False-apply rate (неподписанных применено)": "Неподписанных документов, применённых как изменение",
+    "M3.5 Документы без потерь": "Загруженных документов с явным отчётом об обработке",
     "M4.2 Non-hallucination rate": "Значений, взятых из текста документов",
     "M5.1 Naive baseline accuracy": "Точность наивного baseline (контроль)",
     "M6.1 Golden QA (4 вопроса)": "Верных ответов на 4 вопроса пользователя",
@@ -94,10 +96,24 @@ def build_block(payload: dict[str, Any]) -> str:
             f"| {TITLES.get(name, name)} | {_format_value(values[name])} | "
             f"{target_text} | {status.get(name, '—')} |"
         )
+    # Число метрик берём из отчёта, а не из константы: иначе гейт ломается
+    # при каждой новой метрике (так уже было с 24 -> 25).
+    total_metrics = len(values)
+    # Русские числительные: 1 метрика, 2-4 метрики, 5-20 метрик, 21 метрика.
+    tail = total_metrics % 100
+    if 11 <= tail <= 14:
+        metric_word = "метрик"
+    elif tail % 10 == 1:
+        metric_word = "метрика"
+    elif 2 <= tail % 10 <= 4:
+        metric_word = "метрики"
+    else:
+        metric_word = "метрик"
     lines.extend(
         [
             "",
-            "_Полный отчёт (24 метрики, 6 слоёв): [`reports/EVAL.md`](reports/EVAL.md). "
+            f"_Полный отчёт ({total_metrics} {metric_word}, 6 слоёв): "
+            "[`reports/EVAL.md`](reports/EVAL.md). "
             "Метрики посчитаны скриптом `make eval`; значения выше — из "
             "`reports/eval.json`, гейт `make docs-check` следит за их согласованностью._",
             "",

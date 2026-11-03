@@ -126,3 +126,22 @@ class TestReadmeExamples:
                 continue
             url_part = line.split("/api/query?q=", 1)[1].strip().strip('"').rstrip("'")
             assert url_part.isascii(), f"неэкранированный URL в README: {line}"
+
+
+class TestBrowserDocumentRegistry:
+    def test_form_post_lists_all_documents(self, client: TestClient) -> None:
+        """После отправки формы видно, что обработаны все шесть файлов.
+
+        Раньше интерфейс показывал только три строки таблицы, из-за чего
+        документы выглядели «нераспознанными», хотя три из них ушли в
+        применённое ДС и в панель предложений.
+        """
+        response = client.post("/upload", files=_files())
+        assert response.status_code == 200
+        for name in DOC_NAMES:
+            assert name in response.text, f"файл {name} не показан после отправки формы"
+
+    def test_form_post_shows_processed_count(self, client: TestClient) -> None:
+        """Форма показывает число обработанных документов."""
+        response = client.post("/upload", files=_files())
+        assert "Обработано документов" in response.text

@@ -14,9 +14,9 @@ from pathlib import Path
 from typing import Any
 
 from textnavigator.application.queries import answer_queries
-from textnavigator.application.resolve import resolve_all
+from textnavigator.application.resolve import analyze_all
 from textnavigator.config import build_llm_client, get_settings
-from textnavigator.domain.entities import FieldName
+from textnavigator.domain.entities import Analysis, FieldName
 
 __all__ = ["main", "run_folder"]
 
@@ -47,7 +47,21 @@ def run_folder(folder: Path, check_date: date, llm_client: Any | None = None) ->
     Returns:
         Список итогов по договорам.
     """
-    return resolve_all(_load_documents(folder), check_date=check_date, llm_client=llm_client)
+    return analyze_folder(folder, check_date, llm_client).resolutions
+
+
+def analyze_folder(folder: Path, check_date: date, llm_client: Any | None = None) -> Analysis:
+    """Разобрать каталог документов: условия и реестр документов.
+
+    Args:
+        folder: Каталог с TXT-документами.
+        check_date: Дата проверки.
+        llm_client: Клиент LLM для fallback на пропущенные поля (необязательно).
+
+    Returns:
+        Итоги по договорам и отчёт по каждому загруженному файлу.
+    """
+    return analyze_all(_load_documents(folder), check_date=check_date, llm_client=llm_client)
 
 
 def _format_table(resolutions: list[Any]) -> str:
@@ -86,6 +100,32 @@ def _format_table(resolutions: list[Any]) -> str:
             previous = ", ".join(item.label for item in amount.superseded)
             lines.append(f"{'':<12} └─ ранее действовало: {previous}\n")
 
+    return "".join(lines)
+
+
+def _format_registry(analysis: Analysis) -> str:
+    """Отрисовать реестр загруженных документов.
+
+    Для каждого файла показано, куда он попал: в строку таблицы, в применённое
+    допсоглашение, в предложения — и почему условия по нему не применяются.
+
+    Args:
+        analysis: Результат разбора комплекта.
+
+    Returns:
+        Текстовый блок с реестром документов.
+    """
+    lines: list[str] = []
+    for report in analysis.documents:
+        contract = report.linked_contract_no or report.contract_no or "—"
+        lines.append(f"  • {report.filename} — {report.role.title_ru} ({contract})\n")
+        lines.append(f"      {report.detail}\n")
+        if report.reason:
+            lines.append(f"      {report.reason}\n")
+        for note in report.notes:
+            lines.append(f"      {note}\n")
+    if not lines:
+        return "Документы не загружены.\n"
     return "".join(lines)
 
 
@@ -249,7 +289,19 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(payload, ensure_ascii=False, indent=2))
             return 0
 
+        analysis = analyze_folder(folder, check_date, llm_client)
+        resolutions = analysis.resolutions
+
         print(f"Дата проверки: {check_date:%d.%m.%Y}\n")
+        print(
+            f"Обработано документов: {len(analysis.documents)}; "
+            f"строк в таблице (договоров): {len(resolutions)}; "
+            f"несогласованных предложений: "
+            f"{sum(len(r.proposals) for r in resolutions)}\n"
+        )
+        print("Загруженные документы:\n")
+        print(_format_registry(analysis))
+        print("\nДействующие условия:\n")
         print(_format_table(resolutions))
         print("\nНесогласованные предложения (не применены):\n")
         print(_format_proposals(resolutions))

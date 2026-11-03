@@ -35,7 +35,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from textnavigator.application.classify import classify_document  # noqa: E402
 from textnavigator.application.queries import answer_queries  # noqa: E402
-from textnavigator.application.resolve import resolve_all  # noqa: E402
+from textnavigator.application.resolve import analyze_all, resolve_all  # noqa: E402
 from textnavigator.domain.entities import FieldName, FieldStatus  # noqa: E402
 from textnavigator.infrastructure.paragraphs import (  # noqa: E402
     build_paragraphs,
@@ -316,6 +316,20 @@ def _m3_status(metrics: Metrics, documents: list[tuple[str, str]], gold: dict[st
     )
 
     resolutions = resolve_all(documents, check_date=date(2026, 3, 10))
+
+    # M3.5: ни один загруженный документ не должен исчезнуть из разбора.
+    analysis = analyze_all(documents, check_date=date(2026, 3, 10))
+    reported = {report.filename for report in analysis.documents}
+    uploaded = {filename for filename, _ in documents}
+    lost = uploaded - reported
+    metrics.add(
+        "M3. Работа со статусом",
+        "M3.5 Документы без потерь",
+        1.0 - len(lost) / len(uploaded) if uploaded else 1.0,
+        1.0,
+        note="доля загруженных документов, для которых есть явный отчёт о обработке",
+    )
+
     false_apply = 0
     applied_total = 0
     proposal_recall = 0

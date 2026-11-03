@@ -33,9 +33,12 @@ from textnavigator.application.classify import classify_document
 from textnavigator.application.extractors.amount import extract_amount
 from textnavigator.application.extractors.deadline import extract_deadline
 from textnavigator.domain.entities import (
+    Analysis,
     Applicability,
     DocumentKind,
     DocumentMeta,
+    DocumentReport,
+    DocumentRole,
     Evidence,
     FieldName,
     FieldStatus,
@@ -51,7 +54,7 @@ from textnavigator.infrastructure.paragraphs import (
     split_into_clauses,
 )
 
-__all__ = ["LoadedDocument", "resolve_all", "resolve_contract"]
+__all__ = ["LoadedDocument", "analyze_all", "resolve_all", "resolve_contract"]
 
 #: Ссылка на пункт базового договора: «Пункт 2.1 договора изложить ...».
 _CLAUSE_REF_RE = re.compile(r"пункт(?:а|е|ом|у|ы)?\s+(\d+(?:\.\d+)*)", re.IGNORECASE)
@@ -294,6 +297,11 @@ def _amendment_applicability(
         Пара «применимость, объяснение».
     """
     meta = document.meta
+    if meta.kind is DocumentKind.LETTER:
+        return (
+            Applicability.DOES_NOT_APPLY,
+            "письмо поставщика — предложение об изменении, согласие сторон не получено",
+        )
     if not meta.signed:
         return (
             Applicability.DOES_NOT_APPLY,
@@ -473,6 +481,233 @@ def resolve_contract(
     return resolution
 
 
+def _build_report(
+    document: LoadedDocument,
+    role: DocumentRole,
+    linked_contract_no: str | None,
+    detail: str,
+    reason: str | None = None,
+) -> DocumentReport:
+    """Собрать отчёт по одному документу.
+
+    Args:
+        document: Загруженный документ.
+        role: Роль документа в разборе.
+        linked_contract_no: Договор, с которым документ связан.
+        detail: Человекочитаемое описание результата обработки.
+        reason: Причина, по которой условия не применены.
+
+    Returns:
+        Отчёт по документу.
+    """
+    meta = document.meta
+    return DocumentReport(
+        filename=meta.filename,
+        kind=meta.kind,
+        signed=meta.signed,
+        contract_no=meta.contract_no,
+        effective_date=meta.effective_date,
+        role=role,
+        linked_contract_no=linked_contract_no,
+        detail=detail,
+        reason=reason,
+        notes=meta.notes,
+    )
+
+
+def analyze_all(
+    documents: list[tuple[str, str]],
+    check_date: date,
+    llm_client: LLMClient | None = None,
+) -> Analysis:
+    """Разобрать комплект документов: условия и отчёт по каждому файлу.
+
+    Главное отличие от ``resolve_all``: ни один загруженный документ не
+    теряется. Для каждого файла известно, куда он попал — в строку таблицы,
+    в применённое допсоглашение, в предложения или в «не распознан» — и
+    названа причина, если условия по нему не применяются.
+
+    Args:
+        documents: Пары (имя файла, текст).
+        check_date: Дата проверки.
+        llm_client: Клиент LLM для fallback на пропущенные поля (необязательно).
+
+    Returns:
+        Итоги по договорам и реестр загруженных документов.
+    """
+    loaded = _load(documents)
+
+    bases: dict[str, LoadedDocument] = {}
+    amendments: dict[str, list[LoadedDocument]] = {}
+    proposals: dict[str, list[LoadedDocument]] = {}
+    unlinked: list[LoadedDocument] = []
+
+    for document in loaded:
+        meta = document.meta
+        if meta.contract_no is None:
+            unlinked.append(document)
+        elif meta.kind is DocumentKind.CONTRACT:
+            bases.setdefault(meta.contract_no, document)
+        elif meta.kind is DocumentKind.AMENDMENT:
+            amendments.setdefault(meta.contract_no, []).append(document)
+        else:
+            proposals.setdefault(meta.contract_no, []).append(document)
+
+    resolutions: list[Resolution] = []
+    reports: list[DocumentReport] = []
+
+    # Важно: перебираем **все** номера договоров, а не только те, у кого есть
+    # базовый договор. Иначе ДС или письмо без базового договора выпали бы
+    # из реестра молча — ровно та потеря, ради устранения которой реестр и
+    # строится.
+    all_contracts = sorted(set(bases) | set(amendments) | set(proposals))
+
+    for contract_no in all_contracts:
+        base = bases.get(contract_no)
+        if base is None:
+            # Документы относятся к договору, которого в комплекте нет.
+            for document in amendments.get(contract_no, []) + proposals.get(contract_no, []):
+                applicability, reason = _amendment_applicability(document, check_date)
+                if applicability is Applicability.NEEDS_REVIEW:
+                    role = DocumentRole.NEEDS_REVIEW
+                    detail = (
+                        f"требует проверки по {contract_no}: условия не применены автоматически"
+                    )
+                    report_reason = f"не применено: {reason}"
+                else:
+                    role = DocumentRole.UNLINKED
+                    detail = f"договор {contract_no} отсутствует в комплекте — условия не вычислены"
+                    report_reason = (
+                        f"не применено: в загруженном комплекте нет базового договора {contract_no}"
+                    )
+                reports.append(
+                    _build_report(
+                        document,
+                        role,
+                        contract_no,
+                        detail,
+                        reason=report_reason,
+                    )
+                )
+            continue
+
+        resolution = resolve_contract(
+            contract_no=contract_no,
+            base=base,
+            amendments=amendments.get(contract_no, []),
+            proposals=proposals.get(contract_no, []),
+            check_date=check_date,
+            llm_client=llm_client,
+        )
+        resolutions.append(resolution)
+
+        reports.append(
+            _build_report(
+                base,
+                DocumentRole.BASE_CONTRACT,
+                contract_no,
+                f"строка таблицы {contract_no}: действующие условия договора",
+            )
+        )
+
+        # Каждый документ обрабатывается ровно один раз: иначе он попал бы
+        # в реестр дважды — из resolution.proposals и из своей группы.
+        for document in amendments.get(contract_no, []):
+            applicability, reason = _amendment_applicability(document, check_date)
+            if applicability is Applicability.APPLIES:
+                effective = document.meta.effective_date
+                detail = f"применено к {contract_no}: подписано и вступило в силу"
+                if effective is not None:
+                    detail = f"{detail} {effective:%d.%m.%Y}"
+                reports.append(
+                    _build_report(
+                        document,
+                        DocumentRole.APPLIED_AMENDMENT,
+                        contract_no,
+                        detail,
+                    )
+                )
+            elif applicability is Applicability.NEEDS_REVIEW:
+                reports.append(
+                    _build_report(
+                        document,
+                        DocumentRole.NEEDS_REVIEW,
+                        contract_no,
+                        f"требует проверки по {contract_no}: условия не применены автоматически",
+                        reason=f"не применено: {reason}",
+                    )
+                )
+            else:
+                reports.append(
+                    _build_report(
+                        document,
+                        DocumentRole.PROPOSAL,
+                        contract_no,
+                        f"предложение по {contract_no}: показано отдельно, условия не изменены",
+                        reason=f"не применено: {reason}",
+                    )
+                )
+
+        for document in proposals.get(contract_no, []):
+            applicability, reason = _amendment_applicability(document, check_date)
+            reports.append(
+                _build_report(
+                    document,
+                    DocumentRole.PROPOSAL,
+                    contract_no,
+                    f"предложение по {contract_no}: показано отдельно, условия не изменены",
+                    reason=f"не применено: {reason}",
+                )
+            )
+
+    for document in unlinked:
+        meta = document.meta
+        if meta.kind is DocumentKind.UNKNOWN:
+            reason = "не применено: не удалось определить тип документа по содержанию"
+            detail = "не распознан: тип документа не определён"
+        elif meta.contract_no is None:
+            reason = "не применено: номер договора не найден в тексте — не к чему привязать"
+            detail = "не связан с договором: номер договора не найден в тексте"
+        else:
+            reason = "не применено: документ не связан с договором"
+            detail = "не связан с договором"
+        reports.append(
+            _build_report(
+                document,
+                DocumentRole.UNLINKED
+                if meta.kind is not DocumentKind.UNKNOWN
+                else DocumentRole.UNRECOGNIZED,
+                None,
+                detail,
+                reason=reason,
+            )
+        )
+
+    order = {filename: index for index, filename in enumerate(dict(documents))}
+    reports.sort(key=lambda report: order.get(report.filename, len(order)))
+
+    return Analysis(resolutions=resolutions, documents=reports, check_date=check_date)
+
+
+def _find_loaded(loaded: list[LoadedDocument], filename: str) -> LoadedDocument:
+    """Найти загруженный документ по имени файла.
+
+    Args:
+        loaded: Все загруженные документы.
+        filename: Имя файла.
+
+    Returns:
+        Найденный документ.
+
+    Raises:
+        KeyError: Документ с таким именем не загружался.
+    """
+    for document in loaded:
+        if document.meta.filename == filename:
+            return document
+    raise KeyError(filename)
+
+
 def resolve_all(
     documents: list[tuple[str, str]],
     check_date: date,
@@ -488,33 +723,4 @@ def resolve_all(
     Returns:
         Список итогов по договорам, отсортированный по номеру.
     """
-    loaded = _load(documents)
-
-    bases: dict[str, LoadedDocument] = {}
-    amendments: dict[str, list[LoadedDocument]] = {}
-    proposals: dict[str, list[LoadedDocument]] = {}
-
-    for document in loaded:
-        meta = document.meta
-        if meta.contract_no is None:
-            continue
-        if meta.kind is DocumentKind.CONTRACT:
-            bases.setdefault(meta.contract_no, document)
-        elif meta.kind is DocumentKind.AMENDMENT:
-            amendments.setdefault(meta.contract_no, []).append(document)
-        else:
-            proposals.setdefault(meta.contract_no, []).append(document)
-
-    resolutions: list[Resolution] = []
-    for contract_no in sorted(bases):
-        resolutions.append(
-            resolve_contract(
-                contract_no=contract_no,
-                base=bases[contract_no],
-                amendments=amendments.get(contract_no, []),
-                proposals=proposals.get(contract_no, []),
-                check_date=check_date,
-                llm_client=llm_client,
-            )
-        )
-    return resolutions
+    return analyze_all(documents, check_date=check_date, llm_client=llm_client).resolutions

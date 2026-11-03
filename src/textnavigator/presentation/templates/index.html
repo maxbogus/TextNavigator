@@ -28,6 +28,78 @@
 </div>
 
 {% if has_data %}
+<div class="summary">
+  <div class="summary-item">
+    <span class="summary-value">{{ processed_count }}</span>
+    <span class="summary-label">Обработано документов</span>
+  </div>
+  <div class="summary-item">
+    <span class="summary-value">{{ contract_count }}</span>
+    <span class="summary-label">Строк в таблице (договоров)</span>
+  </div>
+  <div class="summary-item">
+    <span class="summary-value">{{ proposal_count }}</span>
+    <span class="summary-label">Несогласованных предложений</span>
+  </div>
+</div>
+<p class="hint summary-hint">
+  Таблица содержит строки по <strong>договорам</strong>, а не по файлам. Все
+  {{ processed_count }} загруженных документов обработаны: каждый показан в реестре ниже
+  с указанием, куда он попал и — если условия по нему не применяются — почему.
+</p>
+
+<h2>Загруженные документы</h2>
+<div class="card">
+  <table class="registry">
+    <thead>
+      <tr>
+        <th>Файл</th><th>Тип</th><th>Договор</th><th>Подписан</th><th>Результат обработки</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for report in reports %}
+      <tr>
+        <td class="file">{{ report.filename }}</td>
+        <td>{{ report.kind_title }}</td>
+        <td class="num">{{ report.linked_contract_no or report.contract_no or "—" }}</td>
+        <td>
+          {% if report.signed %}
+          <span class="status accepted">да</span>
+          {% else %}
+          <span class="status missing">нет</span>
+          {% endif %}
+        </td>
+        <td>
+          <div>{{ report.detail }}</div>
+          {% if report.reason and report.role.value != "needs_review" %}
+          <div class="basis reason-line">{{ report.reason }}</div>
+          {% endif %}
+          {% for note in report.notes %}
+          <div class="basis reason-line">{{ note }}</div>
+          {% endfor %}
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+{% set review_reports = reports | selectattr("role", "equalto", "needs_review") | list %}
+{% if review_reports %}
+<h2>Требует проверки</h2>
+<div class="card review-card">
+  <p class="hint">
+    Эти условия не удалось определить однозначно — автоматически они не применены.
+    Причина указана рядом с каждым значением.
+  </p>
+  {% for report in review_reports %}
+  <div class="proposal">
+    <div><strong>{{ report.filename }}</strong> — {{ report.detail }}</div>
+    <div class="basis reason-line">{{ report.reason }}</div>
+  </div>
+  {% endfor %}
+</div>
+{% endif %}
 <h2>Действующие условия</h2>
 <div class="card">
   <table>

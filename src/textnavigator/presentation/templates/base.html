@@ -52,6 +52,17 @@
     ul.rejected li { margin-bottom: 6px; }
     ul.rejected strong { color: var(--bad); }
     .quote-line { font-style: italic; max-width: 420px; }
+    .summary { display: flex; gap: 12px; flex-wrap: wrap; margin: 0 0 10px; }
+    .summary-item {
+      background: var(--card); border: 1px solid var(--border); border-radius: 8px;
+      padding: 12px 18px; min-width: 150px;
+    }
+    .summary-value { display: block; font-size: 26px; font-weight: 600; line-height: 1.2; }
+    .summary-label { display: block; font-size: 12px; color: var(--muted); margin-top: 2px; }
+    .summary-hint { margin: 0 0 18px; }
+    table.registry td.file { white-space: nowrap; font-family: ui-monospace, Menlo, Consolas, monospace; }
+    .reason-line { color: var(--warn); margin-top: 3px; }
+    .review-card .proposal { background: #fdf1d6; border-color: #e5d3a3; }
   </style>
 </head>
 <body>

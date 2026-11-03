@@ -88,3 +88,33 @@ class TestDegradationMetric:
 
         # Без подмены срез совпадает сам с собой — метрика даёт 1.0.
         assert eval_module._degradation_score(stable, stable) == 1.0  # type: ignore[attr-defined]
+
+
+class TestNoLostDocumentsMetric:
+    def test_metric_counts_documents_without_losses(self, eval_module: object) -> None:
+        """M3.5 показывает долю документов, для которых есть явный отчёт."""
+        metrics = eval_module.Metrics()  # type: ignore[attr-defined]
+        gold = eval_module._load_gold(eval_module.GOLD_PATH)  # type: ignore[attr-defined]
+        documents = eval_module._load_documents(REPO / "docs")  # type: ignore[attr-defined]
+        eval_module._m3_status(metrics, documents, gold)  # type: ignore[attr-defined]
+        value = metrics.values["M3.5 Документы без потерь"]
+        assert value == 1.0, "ни один документ не должен теряться"
+
+    def test_metric_drops_when_document_is_dropped(
+        self, eval_module: object, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Если документ выпал из реестра — метрика обязана упасть."""
+        metrics = eval_module.Metrics()  # type: ignore[attr-defined]
+        gold = eval_module._load_gold(eval_module.GOLD_PATH)  # type: ignore[attr-defined]
+        documents = eval_module._load_documents(REPO / "docs")  # type: ignore[attr-defined]
+        original = eval_module.analyze_all  # type: ignore[attr-defined]
+
+        def _drop_last(*args: object, **kwargs: object) -> object:
+            analysis = original(*args, **kwargs)  # type: ignore[arg-type]
+            analysis.documents = analysis.documents[:-1]
+            return analysis
+
+        monkeypatch.setattr(eval_module, "analyze_all", _drop_last)
+        broken = eval_module.Metrics()  # type: ignore[attr-defined]
+        eval_module._m3_status(broken, documents, gold)  # type: ignore[attr-defined]
+        assert broken.values["M3.5 Документы без потерь"] < 1.0

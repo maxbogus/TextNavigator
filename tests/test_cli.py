@@ -44,3 +44,26 @@ class TestMain:
 
     def test_missing_folder_returns_error(self) -> None:
         assert main(["run", "/tmp/no-such-folder-xyz"]) == 2
+
+
+class TestDocumentRegistryOutput:
+    def test_run_prints_document_registry(self, capsys: object) -> None:
+        """Headless-прогон печатает реестр загруженных документов."""
+        main(["run", str(DOCS), "--check-date", "2026-03-10"])
+        captured = capsys.readouterr()  # type: ignore[attr-defined]
+        assert "Загруженные документы" in captured.out
+        for name in (
+            "01_contract.txt",
+            "02_amendment_signed.txt",
+            "03_contract.txt",
+            "04_contract.txt",
+            "05_supplier_email.txt",
+            "06_amendment_draft.txt",
+        ):
+            assert name in captured.out
+
+    def test_run_prints_reason_for_unapplied_document(self, capsys: object) -> None:
+        """Для неприменённого документа печатается причина."""
+        main(["run", str(DOCS), "--check-date", "2026-03-10"])
+        captured = capsys.readouterr()  # type: ignore[attr-defined]
+        assert "не применено" in captured.out

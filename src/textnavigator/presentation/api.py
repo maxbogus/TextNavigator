@@ -19,9 +19,11 @@ from fastapi.responses import HTMLResponse
 from fastapi.templating import Jinja2Templates
 
 from textnavigator.application.queries import answer_queries, answer_query
-from textnavigator.application.resolve import resolve_all
+from textnavigator.application.resolve import analyze_all
 from textnavigator.config import build_llm_client, get_settings
 from textnavigator.domain.entities import (
+    Analysis,
+    DocumentReport,
     Evidence,
     FieldName,
     FieldStatus,
@@ -33,6 +35,7 @@ from textnavigator.infrastructure.paragraphs import (
     split_into_clauses,
 )
 from textnavigator.presentation.schemas import (
+    DocumentReportOut,
     EvidenceOut,
     FieldValueOut,
     ProposalOut,
@@ -145,6 +148,43 @@ def _resolution_out(resolution: Resolution) -> ResolutionOut:
     )
 
 
+def _document_out(report: DocumentReport) -> DocumentReportOut:
+    """Преобразовать отчёт по документу в схему ответа.
+
+    Args:
+        report: Отчёт по документу.
+
+    Returns:
+        Схема отчёта для интерфейса и API.
+    """
+    return DocumentReportOut(
+        filename=report.filename,
+        kind=report.kind,
+        kind_title=report.kind.title_ru,
+        signed=report.signed,
+        contract_no=report.contract_no,
+        effective_date=report.effective_date,
+        role=report.role,
+        role_title=report.role.title_ru,
+        linked_contract_no=report.linked_contract_no,
+        detail=report.detail,
+        reason=report.reason,
+        notes=list(report.notes),
+    )
+
+
+def _document_reports(analysis: Analysis) -> list[DocumentReportOut]:
+    """Преобразовать реестр документов в список схем.
+
+    Args:
+        analysis: Результат разбора комплекта.
+
+    Returns:
+        Отчёты по всем загруженным документам.
+    """
+    return [_document_out(report) for report in analysis.documents]
+
+
 def _table_rows(resolutions: list[Resolution]) -> list[TableRow]:
     """Собрать строки таблицы по договорам.
 
@@ -189,6 +229,7 @@ def _table_rows(resolutions: list[Resolution]) -> list[TableRow]:
                 rejected=rejected,
                 applied_amendments=[item.filename for item in resolution.amendments],
                 needs_review=resolution.needs_review,
+                warnings=list(resolution.warnings),
             )
         )
     return rows
@@ -265,12 +306,18 @@ def _page_context(state: AppState) -> dict[str, Any]:
         for resolution in state.resolutions
         for proposal in resolution.proposals
     ]
+    reports = _document_reports(state.analysis)
     return {
         "rows": rows,
         "proposals": proposals,
+        "reports": reports,
         "check_date": state.check_date,
         "documents": sorted(state.documents),
         "has_data": bool(state.resolutions),
+        "document_count": len(state.documents),
+        "processed_count": len(reports),
+        "contract_count": len(state.resolutions),
+        "proposal_count": len(proposals),
     }
 
 
@@ -286,6 +333,7 @@ class AppState:
     def __init__(self, llm_client: LLMClient | None = None) -> None:
         self.documents: dict[str, str] = {}
         self.resolutions: list[Resolution] = []
+        self.analysis: Analysis = Analysis()
         self.check_date: date = date(2026, 3, 10)
         self.llm_client = llm_client
 
@@ -298,7 +346,12 @@ class AppState:
         """
         self.documents = dict(documents)
         self.check_date = check_date
-        self.resolutions = resolve_all(documents, check_date=check_date, llm_client=self.llm_client)
+        self.analysis = analyze_all(
+            documents,
+            check_date=check_date,
+            llm_client=self.llm_client,
+        )
+        self.resolutions = self.analysis.resolutions
 
     def document_by_id(self, document_id: str) -> tuple[str, str] | None:
         """Найти документ по его идентификатору.
@@ -400,6 +453,7 @@ def create_app() -> FastAPI:
             contracts=len(state.resolutions),
             check_date=parsed_date,
             rows=_table_rows(state.resolutions),
+            document_reports=_document_reports(state.analysis),
         )
 
     @application.post("/upload", response_class=HTMLResponse)
@@ -436,6 +490,21 @@ def create_app() -> FastAPI:
             "index.html",
             _page_context(application.state.tn),
         )
+
+    @application.get("/api/documents")
+    def documents() -> list[DocumentReportOut]:
+        """Реестр загруженных документов: что с каждым из них произошло.
+
+        Возвращает отчёт по **каждому** загруженному файлу — включая те,
+        которые не стали строками таблицы: применённые допсоглашения,
+        предложения и документы без номера договора. Для каждого указана
+        причина, если условия по нему не применяются.
+
+        Returns:
+            Список отчётов по документам.
+        """
+        state: AppState = application.state.tn
+        return _document_reports(state.analysis)
 
     @application.get("/api/table")
     def table() -> list[TableRow]:

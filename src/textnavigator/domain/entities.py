@@ -13,9 +13,12 @@ from decimal import Decimal
 from enum import StrEnum
 
 __all__ = [
+    "Analysis",
     "Applicability",
     "DocumentKind",
     "DocumentMeta",
+    "DocumentReport",
+    "DocumentRole",
     "Evidence",
     "FieldName",
     "FieldStatus",
@@ -234,6 +237,78 @@ class Proposal:
     applicability: Applicability
     reason: str
     evidence: Evidence | None = None
+
+
+class DocumentRole(StrEnum):
+    """Роль загруженного документа в разборе комплекта.
+
+    Нужен для того, чтобы пользователь видел **судьбу каждого файла**:
+    таблица строится по договорам, поэтому часть документов попадает
+    не в строки таблицы, а в применённые ДС или в предложения.
+    """
+
+    BASE_CONTRACT = "base_contract"
+    APPLIED_AMENDMENT = "applied_amendment"
+    PROPOSAL = "proposal"
+    NEEDS_REVIEW = "needs_review"
+    UNLINKED = "unlinked"
+    UNRECOGNIZED = "unrecognized"
+
+    @property
+    def title_ru(self) -> str:
+        """Человекочитаемое название роли."""
+        return {
+            DocumentRole.BASE_CONTRACT: "базовый договор",
+            DocumentRole.APPLIED_AMENDMENT: "применённое допсоглашение",
+            DocumentRole.PROPOSAL: "предложение (не применено)",
+            DocumentRole.NEEDS_REVIEW: "требует проверки",
+            DocumentRole.UNLINKED: "не связан с договором",
+            DocumentRole.UNRECOGNIZED: "не распознан",
+        }[self]
+
+
+@dataclass(frozen=True, slots=True)
+class DocumentReport:
+    """Отчёт по одному загруженному документу.
+
+    Атрибуты:
+        filename: Имя файла.
+        kind: Тип документа по содержанию.
+        signed: Подписан ли документ обеими сторонами.
+        contract_no: Номер договора, найденный в тексте.
+        effective_date: Дата вступления в силу (если установлена).
+        role: Роль документа в разборе.
+        linked_contract_no: Договор, с которым документ связан.
+        detail: Человекочитаемое описание результата обработки.
+        reason: Причина, по которой условия не применены (если применимо).
+        notes: Замечания классификатора.
+    """
+
+    filename: str
+    kind: DocumentKind
+    signed: bool
+    contract_no: str | None
+    effective_date: date | None
+    role: DocumentRole
+    linked_contract_no: str | None
+    detail: str
+    reason: str | None = None
+    notes: tuple[str, ...] = ()
+
+
+@dataclass(slots=True)
+class Analysis:
+    """Результат разбора комплекта: условия и реестр документов.
+
+    Атрибуты:
+        resolutions: Итоги по договорам (строки таблицы).
+        documents: Отчёт по каждому загруженному документу.
+        check_date: Дата проверки.
+    """
+
+    resolutions: list[Resolution] = field(default_factory=list)
+    documents: list[DocumentReport] = field(default_factory=list)
+    check_date: date | None = None
 
 
 @dataclass(slots=True)

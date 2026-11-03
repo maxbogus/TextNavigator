@@ -12,11 +12,14 @@ from pydantic import BaseModel, Field
 
 from textnavigator.domain.entities import (
     Applicability,
+    DocumentKind,
+    DocumentRole,
     FieldName,
     FieldStatus,
 )
 
 __all__ = [
+    "DocumentReportOut",
     "EvidenceOut",
     "FieldValueOut",
     "ProposalOut",
@@ -132,6 +135,38 @@ class ResolutionOut(BaseModel):
     needs_review: bool
 
 
+class DocumentReportOut(BaseModel):
+    """Отчёт по загруженному документу в ответе API.
+
+    Атрибуты:
+        filename: Имя файла.
+        kind: Тип документа по содержанию.
+        kind_title: Человекочитаемое название типа.
+        signed: Подписан ли документ обеими сторонами.
+        contract_no: Номер договора, найденный в тексте.
+        effective_date: Дата вступления в силу.
+        role: Роль документа в разборе.
+        role_title: Человекочитаемое название роли.
+        linked_contract_no: Договор, с которым документ связан.
+        detail: Описание результата обработки.
+        reason: Причина, по которой условия не применены.
+        notes: Замечания классификатора.
+    """
+
+    filename: str
+    kind: DocumentKind
+    kind_title: str
+    signed: bool
+    contract_no: str | None = None
+    effective_date: date | None = None
+    role: DocumentRole
+    role_title: str
+    linked_contract_no: str | None = None
+    detail: str
+    reason: str | None = None
+    notes: list[str] = Field(default_factory=list)
+
+
 class TableRow(BaseModel):
     """Строка таблицы договоров.
 
@@ -172,6 +207,7 @@ class TableRow(BaseModel):
     rejected: list[RejectedCandidateOut] = Field(default_factory=list)
     applied_amendments: list[str] = Field(default_factory=list)
     needs_review: bool = False
+    warnings: list[str] = Field(default_factory=list)
 
 
 class UploadResult(BaseModel):
@@ -188,3 +224,4 @@ class UploadResult(BaseModel):
     contracts: int
     check_date: date
     rows: list[TableRow]
+    document_reports: list[DocumentReportOut] = Field(default_factory=list)

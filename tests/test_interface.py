@@ -123,3 +123,97 @@ class TestQuestionsPage:
         text = client.get("/questions").text
         assert "840 000" in text
         assert "нет данных" in text
+
+
+class TestDocumentRegistryOnPage:
+    """Реестр загруженных документов виден в интерфейсе."""
+
+    def test_all_uploaded_filenames_are_visible(self, client: TestClient) -> None:
+        """Каждое загруженное имя файла встречается на странице."""
+        client.post("/api/upload", files=_files())
+        text = client.get("/").text
+        for name in DOC_NAMES:
+            assert name in text, f"файл {name} не показан в интерфейсе"
+
+    def test_page_shows_processed_counter(self, client: TestClient) -> None:
+        """Страница говорит, сколько документов обработано."""
+        client.post("/api/upload", files=_files())
+        text = client.get("/").text
+        assert "Обработано документов" in text
+        assert "6" in text
+
+    def test_page_shows_contract_row_count(self, client: TestClient) -> None:
+        """Страница различает «документы» и «строки таблицы (договоры)»."""
+        client.post("/api/upload", files=_files())
+        text = client.get("/").text
+        assert "Строк в таблице" in text
+
+    def test_page_explains_why_proposal_was_not_applied(self, client: TestClient) -> None:
+        """Для предложения названа причина, по которой оно не применено."""
+        client.post("/api/upload", files=_files())
+        text = client.get("/").text
+        assert "не применено" in text
+
+    def test_page_shows_missing_value_reason(self, client: TestClient) -> None:
+        """Для «нет данных» названа причина, а не пустая ячейка."""
+        client.post("/api/upload", files=_files())
+        text = client.get("/").text
+        assert "нет данных" in text
+        assert "приложение" in text.lower()
+
+    def test_documents_endpoint_lists_every_file(self, client: TestClient) -> None:
+        """API отдаёт реестр всех загруженных документов."""
+        client.post("/api/upload", files=_files())
+        payload = client.get("/api/documents").json()
+        assert len(payload) == len(DOC_NAMES)
+        assert {row["filename"] for row in payload} == set(DOC_NAMES)
+
+    def test_documents_endpoint_exposes_reason(self, client: TestClient) -> None:
+        """В API у документа есть и роль, и причина."""
+        client.post("/api/upload", files=_files())
+        payload = client.get("/api/documents").json()
+        assert all(row["role"] for row in payload)
+        assert all(row["detail"] for row in payload)
+
+
+class TestReviewBlock:
+    """Блок «Требует проверки» показывает причину один раз."""
+
+    AMBIGUOUS_AMENDMENT = (
+        "ДОПОЛНИТЕЛЬНОЕ СОГЛАШЕНИЕ № 1 К ДОГОВОРУ STN-101\n"
+        "Статус: подписано обеими сторонами.\n"
+        "1. Пункт 2.1 договора изложить в следующей редакции: "
+        "«Общая стоимость поставки составляет 1 380 000 рублей».\n"
+        "4. Настоящее соглашение вступает в силу с 01.03.2026."
+    )
+
+    def _upload_ambiguous(self, client: TestClient) -> None:
+        base = (DOCS / "01_contract.txt").read_bytes()
+        client.post(
+            "/api/upload",
+            files=[
+                ("files", ("01_contract.txt", base, "text/plain")),
+                (
+                    "files",
+                    (
+                        "03_amendment_signed.txt",
+                        self.AMBIGUOUS_AMENDMENT.encode("utf-8"),
+                        "text/plain",
+                    ),
+                ),
+            ],
+        )
+
+    def test_review_block_is_rendered(self, client: TestClient) -> None:
+        """Неоднозначный документ попадает в блок «Требует проверки»."""
+        self._upload_ambiguous(client)
+        text = client.get("/").text
+        assert "Требует проверки" in text
+        assert "не удалось установить дату вступления в силу" in text
+
+    def test_warning_is_not_duplicated(self, client: TestClient) -> None:
+        """Причина показывается один раз, а не в двух блоках подряд."""
+        self._upload_ambiguous(client)
+        text = client.get("/").text
+        marker = "не удалось установить дату вступления в силу"
+        assert text.count(marker) == 1, f"причина продублирована: {text.count(marker)} раз"
