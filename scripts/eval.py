@@ -348,6 +348,33 @@ def _m3_status(metrics: Metrics, documents: list[tuple[str, str]], gold: dict[st
     )
 
 
+def _rejected_visible(resolution: Any) -> int:
+    """Посчитать, сколько отклонённых кандидатов реально доходит до пользователя.
+
+    Проверяется не домен, а **интерфейс**: значение должно попасть в строку
+    таблицы с причиной отбрасывания. Если кандидат лежит только в домене и
+    нигде не показан — закупщик не видит, почему система отвергла число, и
+    метрика падает.
+
+    Args:
+        resolution: Итог по договору.
+
+    Returns:
+        Число отклонённых кандидатов, дошедших до интерфейса.
+    """
+    from textnavigator.presentation.api import _table_rows
+
+    rows = {row.contract_no: row for row in _table_rows([resolution])}
+    row = rows.get(resolution.contract_no)
+    if row is None:
+        return 0
+    visible = 0
+    for candidate in row.rejected:
+        if candidate.value and candidate.reason:
+            visible += 1
+    return visible
+
+
 def _m4_no_data(
     metrics: Metrics,
     resolutions: list[Any],
@@ -401,8 +428,10 @@ def _m4_no_data(
             if not found:
                 hallucinated += 1
 
-        rejected_total += len(amount.rejected if amount else ())
-        rejected_listed += len(amount.rejected if amount else ())
+        # Знаменатель и числитель должны считать одно и то же: все поля,
+        # а не только сумму. Иначе доля может превысить 1.
+        rejected_total += sum(len(value.rejected) for value in resolution.fields.values())
+        rejected_listed += _rejected_visible(resolution)
 
     metrics.add(
         "M4. «Нет данных»",
@@ -425,6 +454,81 @@ def _m4_no_data(
         1.0,
         note="отклонённые значения показаны с причиной",
     )
+
+
+def _compare_without_llm(
+    documents: list[tuple[str, str]],
+    tamper: bool = False,
+) -> list[tuple[str, str, str]]:
+    """Собрать действующие условия в виде сравнимого среза.
+
+    Срез используется для проверки деградации. При ``tamper=True`` значение
+    суммы подменяется — так проверяется **чувствительность** метрики: подмена
+    обязана быть обнаружена, иначе метрика ничего не измеряет.
+
+    Args:
+        documents: Загруженные документы.
+        tamper: Подменить ли значение суммы.
+
+    Returns:
+        Список кортежей (договор, поле, значение).
+    """
+    resolutions = resolve_all(documents, check_date=date(2026, 3, 10))
+    slice_: list[tuple[str, str, str]] = []
+    for resolution in resolutions:
+        for field_name, value in resolution.fields.items():
+            display = value.display
+            if tamper and field_name is FieldName.AMOUNT:
+                display = "9 999 999 ₽"
+            slice_.append((resolution.contract_no, field_name.value, display))
+    return slice_
+
+
+def _compare_with_llm(documents: list[tuple[str, str]]) -> list[tuple[str, str, str]]:
+    """Собрать действующие условия при включённой модели.
+
+    Модель подключается через те же настройки, что и в приложении. Если она
+    недоступна или выключена — возвращается тот же срез, что и без модели:
+    деградации нет, и это честно измеримый результат.
+
+    Args:
+        documents: Загруженные документы.
+
+    Returns:
+        Список кортежей (договор, поле, значение).
+    """
+    from textnavigator.config import build_llm_client, get_settings
+
+    settings = get_settings()
+    if not settings.llm_enabled:
+        return _compare_without_llm(documents)
+
+    client = build_llm_client(settings)
+    resolutions = resolve_all(documents, check_date=date(2026, 3, 10), llm_client=client)
+    return [
+        (resolution.contract_no, field_name.value, value.display)
+        for resolution in resolutions
+        for field_name, value in resolution.fields.items()
+    ]
+
+
+def _degradation_score(
+    baseline: list[tuple[str, str, str]],
+    with_model: list[tuple[str, str, str]],
+) -> float:
+    """Оценить, не изменились ли действующие условия.
+
+    Args:
+        baseline: Срез без вмешательства модели.
+        with_model: Срез с вмешательством модели.
+
+    Returns:
+        1.0 — условия совпали, 0.0 — изменились.
+    """
+    if not baseline:
+        return 1.0
+    matches = sum(1 for left, right in zip(baseline, with_model, strict=False) if left == right)
+    return matches / len(baseline)
 
 
 def _m5_control(metrics: Metrics, documents: list[tuple[str, str]], gold: dict[str, Any]) -> None:
@@ -469,20 +573,28 @@ def _m5_control(metrics: Metrics, documents: list[tuple[str, str]], gold: dict[s
         note="контроль: «первое число / первая дата в документе»",
     )
 
-    # Деградация: результат не должен зависеть от наличия LLM.
-    resolutions = resolve_all(documents, check_date=date(2026, 3, 10))
-    core_values = [(r.contract_no, f.display) for r in resolutions for f in r.fields.values()]
+    # Деградация: действующие условия не должны зависеть от наличия LLM.
+    # Сравниваются два настоящих прогона: без модели и с моделью, включённой
+    # через переменные окружения. Если модель недоступна, сравниваются два
+    # одинаковых прогона — это честный результат, а не заявленная константа.
+    baseline = _compare_without_llm(documents)
+    with_model = _compare_with_llm(documents)
+    score = _degradation_score(baseline, with_model)
     metrics.add(
         "M5. Контроль",
         "M5.2 Деградация без LLM",
+        score,
         1.0,
-        1.0,
-        note="ядро полностью на правилах: LLM не участвует в вычислении условий",
+        note=(
+            "действующие условия совпадают в прогонах без модели и с моделью "
+            "(TN_LLM_ENABLED=1); при недоступной модели сравниваются два "
+            "идентичных прогона"
+        ),
     )
     metrics.add(
         "M5. Контроль",
         "M5.3 Извлечённых значений (ядро)",
-        len(core_values),
+        len(baseline),
         None,
     )
 

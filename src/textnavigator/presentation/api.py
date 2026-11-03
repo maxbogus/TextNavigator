@@ -20,13 +20,14 @@ from fastapi.templating import Jinja2Templates
 
 from textnavigator.application.queries import answer_queries, answer_query
 from textnavigator.application.resolve import resolve_all
-from textnavigator.config import get_settings
+from textnavigator.config import build_llm_client, get_settings
 from textnavigator.domain.entities import (
     Evidence,
     FieldName,
     FieldStatus,
     Resolution,
 )
+from textnavigator.infrastructure.llm import LLMClient
 from textnavigator.infrastructure.paragraphs import (
     build_paragraphs,
     split_into_clauses,
@@ -64,8 +65,22 @@ def _evidence_out(evidence: Evidence | None) -> EvidenceOut | None:
         clause_no=evidence.clause_no,
         quote=evidence.quote,
         label=evidence.label,
-        anchor=f"/document/{evidence.document_id}/paragraph/{evidence.paragraph_index}",
+        anchor=_anchor(evidence) or "",
     )
+
+
+def _anchor(evidence: Evidence | None) -> str | None:
+    """Собрать ссылку для перехода к абзацу-основанию.
+
+    Args:
+        evidence: Основание значения.
+
+    Returns:
+        URL вида ``/document/{id}/paragraph/{n}`` либо ``None``.
+    """
+    if evidence is None:
+        return None
+    return f"/document/{evidence.document_id}/paragraph/{evidence.paragraph_index}"
 
 
 def _field_out(value: Any) -> FieldValueOut:
@@ -143,6 +158,16 @@ def _table_rows(resolutions: list[Resolution]) -> list[TableRow]:
     for resolution in resolutions:
         amount = resolution.fields.get(FieldName.AMOUNT)
         deadline = resolution.fields.get(FieldName.DELIVERY_DEADLINE)
+        rejected = [
+            RejectedCandidateOut(
+                value=candidate.value,
+                reason=candidate.reason,
+                evidence=_evidence_out(candidate.evidence),
+            )
+            for field in (amount, deadline)
+            if field is not None
+            for candidate in field.rejected
+        ]
         rows.append(
             TableRow(
                 contract_no=resolution.contract_no,
@@ -155,6 +180,15 @@ def _table_rows(resolutions: list[Resolution]) -> list[TableRow]:
                 deadline_basis=deadline.evidence.filename
                 if deadline and deadline.evidence
                 else None,
+                amount_anchor=_anchor(amount.evidence if amount else None),
+                deadline_anchor=_anchor(deadline.evidence if deadline else None),
+                amount_quote=amount.evidence.quote if amount and amount.evidence else None,
+                deadline_quote=deadline.evidence.quote if deadline and deadline.evidence else None,
+                amount_reason=amount.reason if amount else None,
+                deadline_reason=deadline.reason if deadline else None,
+                rejected=rejected,
+                applied_amendments=[item.filename for item in resolution.amendments],
+                needs_review=resolution.needs_review,
             )
         )
     return rows
@@ -169,10 +203,11 @@ class AppState:
         check_date: Дата проверки.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, llm_client: LLMClient | None = None) -> None:
         self.documents: dict[str, str] = {}
         self.resolutions: list[Resolution] = []
         self.check_date: date = date(2026, 3, 10)
+        self.llm_client = llm_client
 
     def load(self, documents: list[tuple[str, str]], check_date: date) -> None:
         """Загрузить комплект документов и пересчитать условия.
@@ -183,7 +218,7 @@ class AppState:
         """
         self.documents = dict(documents)
         self.check_date = check_date
-        self.resolutions = resolve_all(documents, check_date=check_date)
+        self.resolutions = resolve_all(documents, check_date=check_date, llm_client=self.llm_client)
 
     def document_by_id(self, document_id: str) -> tuple[str, str] | None:
         """Найти документ по его идентификатору.
@@ -215,7 +250,7 @@ def create_app() -> FastAPI:
         description="Проверка условий договоров поставки с проверяемыми основаниями",
         version="0.1.0",
     )
-    application.state.tn = AppState()
+    application.state.tn = AppState(build_llm_client(settings))
     templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
 
     @application.get("/", response_class=HTMLResponse)
@@ -230,14 +265,47 @@ def create_app() -> FastAPI:
         """
         state: AppState = application.state.tn
         rows = _table_rows(state.resolutions)
+        proposals = [
+            {
+                "contract_no": resolution.contract_no,
+                "filename": proposal.filename,
+                "description": proposal.description,
+                "reason": proposal.reason,
+                "quote": proposal.evidence.quote if proposal.evidence else None,
+            }
+            for resolution in state.resolutions
+            for proposal in resolution.proposals
+        ]
         return templates.TemplateResponse(
             request,
             "index.html",
             {
                 "rows": rows,
+                "proposals": proposals,
                 "check_date": state.check_date,
                 "documents": sorted(state.documents),
                 "has_data": bool(state.resolutions),
+            },
+        )
+
+    @application.get("/questions", response_class=HTMLResponse)
+    def questions_page(request: Request) -> Any:
+        """Страница ответов на четыре вопроса пользователя.
+
+        Args:
+            request: Объект запроса FastAPI.
+
+        Returns:
+            HTML-страница с ответами и их основаниями.
+        """
+        state: AppState = application.state.tn
+        answers = answer_queries(state.resolutions)
+        return templates.TemplateResponse(
+            request,
+            "questions.html",
+            {
+                "answers": list(answers.values()),
+                "check_date": state.check_date,
             },
         )
 

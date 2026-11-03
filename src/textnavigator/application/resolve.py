@@ -70,6 +70,12 @@ _PROPOSAL_CLAUSE_MARKERS = (
     "предлагается установить",
 )
 
+#: Поля, которые модель может дополнить, если правила их не нашли.
+#:
+#: Поставщик сюда не входит: он извлекается из шапки документа, а не из
+#: условий, — подменять его догадкой модели нельзя.
+_LLM_FALLBACK_FIELDS = (FieldName.AMOUNT, FieldName.DELIVERY_DEADLINE)
+
 
 @dataclass(slots=True)
 class LoadedDocument:
@@ -213,7 +219,9 @@ def _fill_missing_with_llm(
         llm_client: Клиент LLM.
     """
     missing = [
-        field_name for field_name, value in fields.items() if value.status is FieldStatus.MISSING
+        field_name
+        for field_name in _LLM_FALLBACK_FIELDS
+        if (value := fields.get(field_name)) is None or value.status is FieldStatus.MISSING
     ]
     if not missing:
         return
@@ -400,6 +408,7 @@ def resolve_contract(
     amendments: list[LoadedDocument],
     proposals: list[LoadedDocument],
     check_date: date,
+    llm_client: LLMClient | None = None,
 ) -> Resolution:
     """Собрать итог по одному договору.
 
@@ -409,6 +418,7 @@ def resolve_contract(
         amendments: Документы, которые могут быть применены как изменения.
         proposals: Документы с несогласованными предложениями.
         check_date: Дата проверки.
+        llm_client: Клиент LLM для fallback на пропущенные поля (необязательно).
 
     Returns:
         Итог по договору.
@@ -418,7 +428,7 @@ def resolve_contract(
         supplier=base.meta.supplier,
         base_document=base.meta,
     )
-    resolution.fields = _extract_fields(base)
+    resolution.fields = _extract_fields(base, llm_client)
 
     for amendment in amendments:
         applicability, reason = _amendment_applicability(amendment, check_date)
@@ -432,7 +442,7 @@ def resolve_contract(
             continue
 
         resolution.amendments.append(amendment.meta)
-        amendment_fields = _extract_fields(amendment)
+        amendment_fields = _extract_fields(amendment, llm_client)
         target_refs = _amendment_clause_refs(amendment)
 
         for field_name, amendment_value in amendment_fields.items():
@@ -466,12 +476,14 @@ def resolve_contract(
 def resolve_all(
     documents: list[tuple[str, str]],
     check_date: date,
+    llm_client: LLMClient | None = None,
 ) -> list[Resolution]:
     """Вычислить действующие условия по всем загруженным документам.
 
     Args:
         documents: Пары (имя файла, текст).
         check_date: Дата проверки.
+        llm_client: Клиент LLM для fallback на пропущенные поля (необязательно).
 
     Returns:
         Список итогов по договорам, отсортированный по номеру.
@@ -502,6 +514,7 @@ def resolve_all(
                 amendments=amendments.get(contract_no, []),
                 proposals=proposals.get(contract_no, []),
                 check_date=check_date,
+                llm_client=llm_client,
             )
         )
     return resolutions

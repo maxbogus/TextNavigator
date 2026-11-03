@@ -12,7 +12,10 @@ from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 
-__all__ = ["Settings", "get_settings"]
+from textnavigator.infrastructure.llm import LLMClient
+from textnavigator.infrastructure.llm import build_llm_client as build_client
+
+__all__ = ["Settings", "build_llm_client", "get_settings"]
 
 #: Корень репозитория (уровень выше ``src/textnavigator``).
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -95,10 +98,14 @@ class Settings:
         max_upload_files: Максимальное число файлов за одну загрузку.
         max_document_chars: Максимальное число символов в одном документе.
         llm_enabled: Включён ли LLM-fallback.
+        llm_provider: Провайдер модели: ``ollama`` или ``deepseek``.
         llm_base_url: Адрес локального сервера ollama.
         llm_model: Имя модели.
         llm_timeout_s: Таймаут запроса к LLM в секундах.
         llm_max_tokens: Максимум токенов в ответе.
+        deepseek_api_key: Ключ DeepSeek (только из окружения).
+        deepseek_base_url: Базовый адрес API DeepSeek.
+        deepseek_model: Имя модели DeepSeek.
         db_path: Путь к файлу SQLite (пустая строка — в памяти).
         host: Хост HTTP-сервера.
         port: Порт HTTP-сервера.
@@ -110,10 +117,14 @@ class Settings:
     max_upload_files: int = 50
     max_document_chars: int = 500_000
     llm_enabled: bool = False
+    llm_provider: str = "ollama"
     llm_base_url: str = "http://127.0.0.1:11434"
     llm_model: str = "qwen2.5:3b"
     llm_timeout_s: int = 60
     llm_max_tokens: int = 256
+    deepseek_api_key: str = ""
+    deepseek_base_url: str = "https://api.deepseek.com"
+    deepseek_model: str = "deepseek-chat"
     db_path: str = ""
     host: str = "127.0.0.1"
     port: int = 8000
@@ -122,6 +133,38 @@ class Settings:
     def llm_configured(self) -> bool:
         """Включён ли LLM **и** задан ли адрес сервера."""
         return self.llm_enabled and bool(self.llm_base_url)
+
+
+def build_llm_client(settings: Settings) -> LLMClient:
+    """Собрать клиента LLM по настройкам приложения.
+
+    Клиент создаётся один раз на процесс: у него есть кэш ответов, circuit
+    breaker и счётчики, которые должны переживать запросы.
+
+    Args:
+        settings: Настройки приложения.
+
+    Returns:
+        Клиент LLM; выключенный, если модель не настроена.
+    """
+    if settings.llm_provider == "deepseek":
+        return build_client(
+            enabled=settings.llm_enabled,
+            provider="deepseek",
+            base_url=settings.deepseek_base_url,
+            model=settings.deepseek_model,
+            timeout_s=settings.llm_timeout_s,
+            max_tokens=settings.llm_max_tokens,
+            api_key=settings.deepseek_api_key,
+        )
+    return build_client(
+        enabled=settings.llm_enabled,
+        provider="ollama",
+        base_url=settings.llm_base_url,
+        model=settings.llm_model,
+        timeout_s=settings.llm_timeout_s,
+        max_tokens=settings.llm_max_tokens,
+    )
 
 
 def get_settings() -> Settings:
@@ -137,10 +180,14 @@ def get_settings() -> Settings:
         max_upload_files=_env_int("TN_MAX_UPLOAD_FILES", 50),
         max_document_chars=_env_int("TN_MAX_DOCUMENT_CHARS", 500_000),
         llm_enabled=_env_bool("TN_LLM_ENABLED", False),
+        llm_provider=os.getenv("TN_LLM_PROVIDER", "ollama"),
         llm_base_url=os.getenv("TN_LLM_BASE_URL", "http://127.0.0.1:11434"),
         llm_model=os.getenv("TN_LLM_MODEL", "qwen2.5:3b"),
         llm_timeout_s=_env_int("TN_LLM_TIMEOUT_S", 60),
         llm_max_tokens=_env_int("TN_LLM_MAX_TOKENS", 256),
+        deepseek_api_key=os.getenv("TN_DEEPSEEK_API_KEY", ""),
+        deepseek_base_url=os.getenv("TN_DEEPSEEK_BASE_URL", "https://api.deepseek.com"),
+        deepseek_model=os.getenv("TN_DEEPSEEK_MODEL", "deepseek-chat"),
         db_path=os.getenv("TN_DB_PATH", ""),
         host=os.getenv("TN_HOST", "127.0.0.1"),
         port=_env_int("TN_PORT", 8000),

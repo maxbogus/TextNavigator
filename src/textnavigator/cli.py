@@ -15,7 +15,7 @@ from typing import Any
 
 from textnavigator.application.queries import answer_queries
 from textnavigator.application.resolve import resolve_all
-from textnavigator.config import get_settings
+from textnavigator.config import build_llm_client, get_settings
 from textnavigator.domain.entities import FieldName
 
 __all__ = ["main", "run_folder"]
@@ -36,17 +36,18 @@ def _load_documents(folder: Path) -> list[tuple[str, str]]:
     return documents
 
 
-def run_folder(folder: Path, check_date: date) -> list[Any]:
+def run_folder(folder: Path, check_date: date, llm_client: Any | None = None) -> list[Any]:
     """Вычислить действующие условия по каталогу документов.
 
     Args:
         folder: Каталог с TXT-документами.
         check_date: Дата проверки.
+        llm_client: Клиент LLM для fallback на пропущенные поля (необязательно).
 
     Returns:
         Список итогов по договорам.
     """
-    return resolve_all(_load_documents(folder), check_date=check_date)
+    return resolve_all(_load_documents(folder), check_date=check_date, llm_client=llm_client)
 
 
 def _format_table(resolutions: list[Any]) -> str:
@@ -207,7 +208,8 @@ def main(argv: list[str] | None = None) -> int:
             print(str(exc), file=sys.stderr)
             return 2
 
-        resolutions = run_folder(folder, check_date)
+        llm_client = build_llm_client(settings)
+        resolutions = run_folder(folder, check_date, llm_client)
         if not resolutions:
             print("Не найдено ни одного договора.", file=sys.stderr)
             return 1

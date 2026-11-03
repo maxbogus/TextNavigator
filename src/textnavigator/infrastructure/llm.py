@@ -24,12 +24,20 @@ import re
 import threading
 import time
 from dataclasses import dataclass
+from typing import Protocol
 
 import httpx
 
 from textnavigator.infrastructure.paragraphs import normalize_for_match
 
-__all__ = ["LLMClient", "LLMError", "LLMSuggestion"]
+__all__ = [
+    "LLMClient",
+    "LLMError",
+    "LLMSuggestion",
+    "OllamaProvider",
+    "OpenAICompatibleProvider",
+    "build_llm_client",
+]
 
 logger = logging.getLogger(__name__)
 
@@ -189,6 +197,7 @@ class LLMClient:
         timeout_s: int = 60,
         max_tokens: int = 256,
         enabled: bool = False,
+        provider: LLMProvider | None = None,
     ) -> None:
         """Создать клиент.
 
@@ -198,12 +207,19 @@ class LLMClient:
             timeout_s: Таймаут запроса в секундах.
             max_tokens: Максимум токенов в ответе.
             enabled: Включён ли вызов модели.
+            provider: Транспорт к модели; по умолчанию — ollama.
         """
         self.base_url = base_url.rstrip("/")
         self.model = model
         self.timeout_s = timeout_s
         self.max_tokens = max_tokens
         self.enabled = enabled
+        self.provider: LLMProvider = provider or OllamaProvider(
+            base_url=base_url,
+            model=model,
+            timeout_s=timeout_s,
+            max_tokens=max_tokens,
+        )
         self.stats = _Stats()
         self._cache: dict[str, str] = {}
         self._lock = threading.Lock()
@@ -261,7 +277,7 @@ class LLMClient:
         return parsed
 
     def _call(self, prompt: str) -> str:
-        """Выполнить запрос к ollama.
+        """Выполнить запрос к модели через провайдера.
 
         Args:
             prompt: Текст промпта.
@@ -272,31 +288,14 @@ class LLMClient:
         Raises:
             LLMError: Транспортная ошибка, таймаут или непригодный ответ.
         """
-        payload = {
-            "model": self.model,
-            "prompt": prompt,
-            "stream": False,
-            "format": "json",
-            "options": {"temperature": 0, "num_predict": self.max_tokens},
-        }
         with self._lock:
             self.stats.calls += 1
         try:
-            response = httpx.post(
-                f"{self.base_url}/api/generate",
-                json=payload,
-                timeout=self.timeout_s,
-            )
-            response.raise_for_status()
-            data = response.json()
-        except (httpx.HTTPError, ValueError) as exc:
+            result = self.provider.generate(prompt)
+        except LLMError:
             self._breaker.record_failure()
-            raise LLMError(str(exc)) from exc
-
+            raise
         self._breaker.record_success()
-        result = data.get("response")
-        if not isinstance(result, str):
-            raise LLMError("в ответе нет поля response")
         return result
 
     @staticmethod
@@ -367,3 +366,231 @@ class LLMClient:
                 "cache_hits": self.stats.cache_hits,
                 "circuit_open": self.stats.circuit_open,
             }
+
+
+class LLMProvider(Protocol):
+    """Протокол транспорта к модели.
+
+    Реализации скрывают разницу протоколов: ollama говорит на своём
+    ``/api/generate``, DeepSeek — на OpenAI-совместимом
+    ``/v1/chat/completions``. Проверка цитаты живёт выше этого уровня и
+    от протокола не зависит.
+    """
+
+    def generate(self, prompt: str) -> str:
+        """Выполнить запрос и вернуть сырой ответ модели.
+
+        Args:
+            prompt: Текст промпта.
+
+        Returns:
+            Сырой ответ модели.
+
+        Raises:
+            LLMError: Транспортная ошибка или непригодный ответ.
+        """
+        ...
+
+
+class OllamaProvider:
+    """Провайдер локального сервера ollama (``POST /api/generate``).
+
+    Attributes:
+        base_url: Адрес сервера ollama.
+        model: Имя модели.
+        timeout_s: Таймаут запроса в секундах.
+        max_tokens: Максимум токенов в ответе.
+    """
+
+    def __init__(
+        self,
+        base_url: str,
+        model: str,
+        timeout_s: int = 60,
+        max_tokens: int = 256,
+    ) -> None:
+        """Создать провайдер ollama.
+
+        Args:
+            base_url: Адрес сервера ollama.
+            model: Имя модели.
+            timeout_s: Таймаут запроса в секундах.
+            max_tokens: Максимум токенов в ответе.
+        """
+        self.base_url = base_url.rstrip("/")
+        self.model = model
+        self.timeout_s = timeout_s
+        self.max_tokens = max_tokens
+
+    def generate(self, prompt: str) -> str:
+        """Отправить промпт в ollama и вернуть текст ответа.
+
+        Args:
+            prompt: Текст промпта.
+
+        Returns:
+            Сырой ответ модели.
+
+        Raises:
+            LLMError: Транспортная ошибка или непригодный ответ.
+        """
+        payload = {
+            "model": self.model,
+            "prompt": prompt,
+            "stream": False,
+            "format": "json",
+            "options": {"temperature": 0, "num_predict": self.max_tokens},
+        }
+        try:
+            response = httpx.post(
+                f"{self.base_url}/api/generate",
+                json=payload,
+                timeout=self.timeout_s,
+            )
+            response.raise_for_status()
+            data = response.json()
+        except (httpx.HTTPError, ValueError) as exc:
+            raise LLMError(str(exc)) from exc
+
+        result = data.get("response")
+        if not isinstance(result, str):
+            raise LLMError("в ответе нет поля response")
+        return result
+
+
+class OpenAICompatibleProvider:
+    """Провайдер OpenAI-совместимого API (``POST /v1/chat/completions``).
+
+    Так говорит DeepSeek: ``https://api.deepseek.com/v1/chat/completions`` с
+    заголовком ``Authorization: Bearer <ключ>``. Ключ приходит только из
+    переменной окружения — в коде его нет.
+
+    Attributes:
+        base_url: Базовый адрес API без пути ``/v1``.
+        model: Имя модели.
+        api_key: Ключ авторизации.
+        timeout_s: Таймаут запроса в секундах.
+        max_tokens: Максимум токенов в ответе.
+    """
+
+    def __init__(
+        self,
+        base_url: str,
+        model: str,
+        api_key: str,
+        timeout_s: int = 60,
+        max_tokens: int = 256,
+    ) -> None:
+        """Создать провайдер OpenAI-совместимого API.
+
+        Args:
+            base_url: Базовый адрес API.
+            model: Имя модели.
+            api_key: Ключ авторизации.
+            timeout_s: Таймаут запроса в секундах.
+            max_tokens: Максимум токенов в ответе.
+        """
+        self.base_url = base_url.rstrip("/")
+        self.model = model
+        self.api_key = api_key
+        self.timeout_s = timeout_s
+        self.max_tokens = max_tokens
+
+    def generate(self, prompt: str) -> str:
+        """Отправить промпт в OpenAI-совместимый API и вернуть текст ответа.
+
+        Args:
+            prompt: Текст промпта.
+
+        Returns:
+            Сырой ответ модели.
+
+        Raises:
+            LLMError: Транспортная ошибка или непригодный ответ.
+        """
+        payload = {
+            "model": self.model,
+            "messages": [{"role": "user", "content": prompt}],
+            "stream": False,
+            "temperature": 0,
+            "max_tokens": self.max_tokens,
+            "response_format": {"type": "json_object"},
+        }
+        try:
+            response = httpx.post(
+                f"{self.base_url}/v1/chat/completions",
+                json=payload,
+                headers={"Authorization": f"Bearer {self.api_key}"},
+                timeout=self.timeout_s,
+            )
+            response.raise_for_status()
+            data = response.json()
+        except (httpx.HTTPError, ValueError) as exc:
+            raise LLMError(str(exc)) from exc
+
+        try:
+            content = data["choices"][0]["message"]["content"]
+        except (KeyError, IndexError, TypeError) as exc:
+            raise LLMError("в ответе нет поля choices[0].message.content") from exc
+        if not isinstance(content, str):
+            raise LLMError("поле message.content не является строкой")
+        return content
+
+
+def build_llm_client(
+    *,
+    enabled: bool,
+    provider: str = "ollama",
+    base_url: str = "http://127.0.0.1:11434",
+    model: str = "qwen2.5:3b",
+    timeout_s: int = 60,
+    max_tokens: int = 256,
+    api_key: str = "",
+) -> LLMClient:
+    """Собрать клиента LLM по настройкам.
+
+    Клиент создаётся **один раз на процесс**: у него есть кэш ответов,
+    circuit breaker и счётчики, которые должны переживать запросы.
+
+    Args:
+        enabled: Включён ли вызов модели.
+        provider: Имя провайдера: ``ollama`` или ``deepseek``.
+        base_url: Базовый адрес API.
+        model: Имя модели.
+        timeout_s: Таймаут запроса в секундах.
+        max_tokens: Максимум токенов в ответе.
+        api_key: Ключ авторизации (для OpenAI-совместимых провайдеров).
+
+    Returns:
+        Клиент LLM либо клиент без провайдера, если модель выключена.
+    """
+    if not enabled:
+        return LLMClient(base_url=base_url, model=model, timeout_s=timeout_s, enabled=False)
+
+    if provider == "deepseek":
+        if not api_key:
+            logger.warning("Провайдер deepseek выбран, но ключ не задан — LLM выключена.")
+            return LLMClient(base_url=base_url, model=model, timeout_s=timeout_s, enabled=False)
+        transport: LLMProvider = OpenAICompatibleProvider(
+            base_url=base_url,
+            model=model,
+            api_key=api_key,
+            timeout_s=timeout_s,
+            max_tokens=max_tokens,
+        )
+    else:
+        transport = OllamaProvider(
+            base_url=base_url,
+            model=model,
+            timeout_s=timeout_s,
+            max_tokens=max_tokens,
+        )
+
+    return LLMClient(
+        base_url=base_url,
+        model=model,
+        timeout_s=timeout_s,
+        max_tokens=max_tokens,
+        enabled=True,
+        provider=transport,
+    )

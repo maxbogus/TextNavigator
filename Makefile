@@ -55,16 +55,17 @@ format: ## Автоформатирование
 typecheck: ## Проверка типов (mypy strict)
 	$(UV) run mypy src scripts
 
-test: test-unit ## Тесты (по умолчанию unit)
+test: ## Тесты (полный набор: unit + integration + security)
+	$(UV) run pytest tests
 
 test-unit: ## Модульные тесты
-	$(UV) run pytest tests -m "not integration and not security" -q
+	$(UV) run pytest tests -m "not integration and not security"
 
 test-integration: ## Тесты HTTP-слоя
-	$(UV) run pytest tests -m integration -q
+	$(UV) run pytest tests -m integration
 
 test-security: ## Тесты безопасности
-	$(UV) run pytest tests -m security -q
+	$(UV) run pytest tests -m security
 
 # ---------------------------------------------------------------------------
 # МЕТРИКИ И ДОКУМЕНТАЦИЯ

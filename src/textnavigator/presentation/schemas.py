@@ -144,6 +144,15 @@ class TableRow(BaseModel):
         deadline_status: Статус срока.
         amount_basis: Файл-основание суммы.
         deadline_basis: Файл-основание срока.
+        amount_anchor: Ссылка для перехода к абзацу с суммой.
+        deadline_anchor: Ссылка для перехода к абзацу со сроком.
+        amount_quote: Точная цитата, из которой взята сумма.
+        deadline_quote: Точная цитата, из которой взят срок.
+        amount_reason: Пояснение статуса суммы (например, почему «нет данных»).
+        deadline_reason: Пояснение статуса срока.
+        rejected: Отклонённые кандидаты с причинами.
+        applied_amendments: Применённые допсоглашения.
+        needs_review: Требует ли ручной проверки.
     """
 
     contract_no: str
@@ -154,6 +163,15 @@ class TableRow(BaseModel):
     deadline_status: FieldStatus
     amount_basis: str | None = None
     deadline_basis: str | None = None
+    amount_anchor: str | None = None
+    deadline_anchor: str | None = None
+    amount_quote: str | None = None
+    deadline_quote: str | None = None
+    amount_reason: str | None = None
+    deadline_reason: str | None = None
+    rejected: list[RejectedCandidateOut] = Field(default_factory=list)
+    applied_amendments: list[str] = Field(default_factory=list)
+    needs_review: bool = False
 
 
 class UploadResult(BaseModel):

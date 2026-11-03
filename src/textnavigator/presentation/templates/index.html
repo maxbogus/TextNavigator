@@ -5,6 +5,7 @@
 <p class="sub">
   Дата проверки: <strong>{{ check_date.strftime('%d.%m.%Y') }}</strong>.
   Каждое значение подкреплено цитатой из исходного документа.
+  <a href="/questions">Ответы на вопросы →</a>
 </p>
 
 <div class="card">
@@ -38,26 +39,93 @@
     <tbody>
       {% for row in rows %}
       <tr>
-        <td class="num"><strong>{{ row.contract_no }}</strong></td>
+        <td class="num">
+          <strong>{{ row.contract_no }}</strong>
+          {% if row.needs_review %}
+          <div><span class="status review">нужна проверка</span></div>
+          {% endif %}
+        </td>
         <td>{{ row.supplier or "—" }}</td>
         <td class="num">
           {{ row.amount }}
           <span class="status {{ row.amount_status.value }}">{{ row.amount_status.value }}</span>
-          {% if row.amount_basis %}<div class="basis">{{ row.amount_basis }}</div>{% endif %}
+          {% if row.amount_quote %}
+          <div class="basis quote-line">«{{ row.amount_quote }}»</div>
+          {% elif row.amount_reason %}
+          <div class="basis">{{ row.amount_reason }}</div>
+          {% endif %}
+          {% if row.amount_basis %}
+          <div class="basis">
+            <a href="{{ row.amount_anchor }}">{{ row.amount_basis }}</a>
+          </div>
+          {% endif %}
         </td>
         <td class="num">
           {{ row.deadline }}
           <span class="status {{ row.deadline_status.value }}">{{ row.deadline_status.value }}</span>
-          {% if row.deadline_basis %}<div class="basis">{{ row.deadline_basis }}</div>{% endif %}
+          {% if row.deadline_quote %}
+          <div class="basis quote-line">«{{ row.deadline_quote }}»</div>
+          {% elif row.deadline_reason %}
+          <div class="basis">{{ row.deadline_reason }}</div>
+          {% endif %}
+          {% if row.deadline_basis %}
+          <div class="basis">
+            <a href="{{ row.deadline_anchor }}">{{ row.deadline_basis }}</a>
+          </div>
+          {% endif %}
         </td>
         <td class="basis">
-          {% if row.amount_basis %}<a href="/api/resolutions">{{ row.amount_basis }}</a>{% else %}—{% endif %}
+          {% if row.applied_amendments %}
+          <div>применено ДС:</div>
+          {% for name in row.applied_amendments %}
+          <div>{{ name }}</div>
+          {% endfor %}
+          {% else %}
+          —
+          {% endif %}
         </td>
       </tr>
       {% endfor %}
     </tbody>
   </table>
 </div>
+
+{% for row in rows %}
+{% if row.rejected %}
+<div class="card">
+  <h2 style="margin-top:0">Отклонённые кандидаты — {{ row.contract_no }}</h2>
+  <p class="hint">
+    Эти значения найдены в тексте, но не являются действующими условиями договора.
+  </p>
+  <ul class="rejected">
+    {% for item in row.rejected %}
+    <li>
+      <strong>{{ item.value }}</strong> — {{ item.reason }}
+      {% if item.evidence %}
+      <div class="basis">основание: {{ item.evidence.filename }}</div>
+      {% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+</div>
+{% endif %}
+{% endfor %}
+
+{% if proposals %}
+<h2>Несогласованные предложения (не применены)</h2>
+<div class="card">
+  {% for proposal in proposals %}
+  <div class="proposal">
+    <div><strong>{{ proposal.contract_no }}</strong> — {{ proposal.description }}</div>
+    <div class="basis">не применено: {{ proposal.reason }}</div>
+    <div class="basis">основание: {{ proposal.filename }}</div>
+    {% if proposal.quote %}
+    <div class="quote">«{{ proposal.quote }}»</div>
+    {% endif %}
+  </div>
+  {% endfor %}
+</div>
+{% endif %}
 {% else %}
 <div class="card">
   <p class="hint">
