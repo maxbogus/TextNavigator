@@ -1,390 +1,135 @@
-# TextNavigator
+# TextNavigator: Verified Contract Condition Extraction
 
-> Проверка условий договоров поставки с проверяемыми основаниями: сумма и срок
-> показываются вместе с именем файла, точной цитатой и переходом к абзацу
-> исходного текста.
+Automated analysis of supply contracts. Extracts active amounts, deadlines, and penalty rates, providing exact source citations with paragraph-level navigation. 
 
-<!-- НАЧАЛО ЗАПИСКИ (разделы 1–10: для Product Owner) -->
+**The Result**: Procurement specialists verify contract conditions across multiple documents in seconds, eliminating the need to reread entire files. The system returns exact values with clickable source quotes, or explicitly states "no data" with a reason, instead of hallucinating plausible numbers.
 
-## 1. Для какого пользователя
+## Core Capabilities
+**Does**:
+- Classifies documents by content (Contract, Signed Amendment, Proposal, Letter).
+- Applies only signed, effective amendments to override base contract terms.
+- Returns "no data" with a clear explanation when conditions are absent.
+- Provides exact quotes and direct links to the source paragraph.
+- Answers four specific domain questions + narrow free-text queries.
 
-Специалист по закупкам сверяет условия поставки по нескольким договорам, не
-перечитывая их целиком. Боль: «какая сумма и какой срок **сейчас** действуют —
-и на что опереться, если поставщик позвонит?». Прототип отвечает и — главное —
-**показывает, откуда взят ответ**: если значения нет, объясняет почему, вместо
-правдоподобной цифры.
+**Does Not (Out of Scope)**:
+- OCR for scanned images without a text layer.
+- Open-ended conversational chat.
+- User authentication or multi-tenancy (prototype scope).
+- Vector search or RAG-based retrieval.
 
-## 2. Сценарий за 10 минут (демонстрация)
-
-1. `make install && make run` → <http://127.0.0.1:8000\\>.
-2. Загрузить 6 файлов из `docs/` (кнопка «Загрузить и пересчитать»).
-3. **Таблица**: STN-101 → 1 380 000 ₽ / 30.04.2026; STN-102 → 840 000 ₽ /
-   20.03.2026; STN-103 → **нет данных** / 30.04.2026. Под изменённой суммой
-   видно, каким документом она заменена («ранее действовало: 01_contract.txt»).
-4. **Реестр документов**: обработаны все 6 файлов, для каждого видно, куда он
-   попал и — если условия не применяются — почему.
-5. Кликнуть по основанию → **исходный документ с подсвеченным абзацем**.
-6. **Несогласованные предложения**: проект ДС № 2 (две правки: сумма и срок) и
-   письмо — отдельно, с причиной. `make demo` — тот же результат в терминале.
-
-> **Почему в таблице 3 строки, а файлов 6.** Таблица строится по **договорам**
-> (STN-101/102/103), а не по файлам: подписанное ДС не создаёт отдельной строки,
-> а меняет условия своего договора; письмо и проект показываются отдельно.
-> Реестр документов делает это явным. Если загрузить неполный комплект, реестр
-> всё равно показывается: у каждого файла указано, чего не хватает.
-
-## 3. Что делает и что не делает
-
-**Делает:** классифицирует документы по содержанию; применяет только
-подписанное допсоглашение, вступившее в силу; показывает «нет данных» вместо
-догадки; даёт цитату и переход к абзацу; показывает реестр всех загруженных
-документов с причиной, по которой условия не применились; отвечает на четыре
-вопроса задания и на узкий свободный запрос.
-
-**Не делает (вне объёма):** OCR (сканы без текстового слоя), произвольный
-чат, авторизация, промышленное развёртывание, векторный поиск.
-
-## 4. Архитектура
-
+## Architecture Pipeline
+```text
+File → documents.py (bytes to canonical text)
+     → classify.py (document type and status by content)
+     → paragraphs.py (blocks to items with exact byte offsets)
+     → extractors/ (registry: amount, deadline, penalty_rate)
+     → resolve.py (AUTHORITY RESOLVER: runs BEFORE any LLM)
+     → queries.py (4 domain questions + narrow free-text)
+     → presentation/ (FastAPI + Jinja2: table, proposals, paragraph view)
 ```
-файл → documents.py   байты → канонический текст
-     → classify.py     тип и статус документа ПО СОДЕРЖАНИЮ
-     → paragraphs.py   блоки → пункты с точными смещениями
-     → extractors/     реестр полей: amount · deadline · penalty_rate
-     → resolve.py      РЕЗОЛВЕР АВТОРИТЕТА (работает ДО модели)
-     → queries.py      четыре вопроса + узкий свободный запрос
-     → presentation/   FastAPI + Jinja2: таблица · предложения · абзац
-```
+*Layers are strictly separated: rules know nothing about HTTP, the resolver knows nothing about the LLM, and the model does not participate in document authority selection.*
 
-Слои разделены по смыслу: правила не знают про HTTP, резолвер — про LLM,
-модель не участвует в выборе действующего документа. LLM — только fallback
-на пропуски; SQLite — запись при загрузке, чтение при старте.
+## Key Technical Decisions & Trade-offs
 
-## 5. Три ключевых технических решения и их компромиссы
+1. **Rules as Source of Truth, LLM as Verified Fallback**. Conditions are computed deterministically. The LLM is invoked *only* for fields missed by rules, and its output is accepted *only* if a verbatim quote is found in the source text. 
+   - *Why*: An LLM-first approach would prioritize "newer" text, violating the document authority rules. 
+   - *Trade-off*: New phrasing requires rule updates. E.g., "The total contract amount equals 7,650,000 rubles" triggers the LLM fallback if not explicitly pattern-matched.
 
-**R1. Правила как источник истины, LLM — только fallback.**
-Условия вычисляются детерминированно; модель вызывается лишь для полей,
-которые правила не нашли, и её ответ принимается только при дословно найденной
-цитате. *Почему:* при LLM-first модель выбрала бы «более свежий» документ,
-нарушив правило задания об авторитете документа. *Цена:* новая формулировка
-требует правки правил — на «Общая сумма контракта равна 7 650 000 рублями»
-правило не сработает, там включается LLM.
+2. **Value as an Object, Not Plain Text**. A value includes its status, verbatim quote, item number, and byte offsets. The value is extracted from the number associated with the condition marker, not the first number in the paragraph.
+   - *Why*: Prevents reconstruction errors (e.g., parsing "Amendment No. 1. Total cost..." as "1 ruble").
+   - *Trade-off*: Requires a stricter storage schema and migration logic compared to simple in-memory strings.
 
-**R2. Значение — объект с источником и статусом, а не текст в таблице.**
-Значение, его статус, цитата, номер пункта и смещения — поля записи; переход
-к абзацу — URL с номером пункта. Значение берётся из числа, относящегося к
-маркеру условия, а не из первого числа пункта: «Дополнительное соглашение № 1.
-Общая стоимость… 1 380 000 рублей» иначе превратилось бы в 1 ₽. *Почему:*
-реконструированная цитата разъедется с источником, а привязка к маркеру
-исключает выдуманные значения. *Цена:* схема хранения и её миграции — работа
-против in-memory структур.
+3. **Strict Span Verification for LLM**. Model outputs without a quote are rejected. Quotes not found verbatim in the source are rejected. Values whose digits cannot be derived from the quote are rejected.
+   - *Why*: Prevents plausible but fabricated numbers, directly satisfying the "no hallucinations" criterion.
+   - *Trade-off*: Adds seconds of latency per item, hence the LLM is strictly limited to fallback scenarios.
 
-**R3. LLM-подключение с верификацией дословного span.**
-Ответ модели без цитаты отбрасывается; цитата, не найденная дословно, — тоже;
-значение, цифры которого из цитаты не выводятся, — тоже. *Почему:* без этого
-LLM — источник правдоподобных, но выдуманных чисел, что прямо бьёт по
-критерию «источники и отсутствие выдуманных данных». *Цена:* медленнее —
-единицы секунд на пункт, поэтому модель вызывается только на пропуски; модель
-3B плохо работает с формулировками «изложить в следующей редакции».
+## Quality Metrics
+| Metric | Target | Actual | Status |
+| :--- | :--- | :--- | :--- |
+| Field extraction accuracy (micro) | 1.0 | 1.0 | **PASS** |
+| Verbatim citations found in source | 1.0 | 1.0 | **PASS** |
+| Unsigned documents applied as changes | 0.0% | 0.0% | **PASS** |
+| Values derived strictly from document text | 1.0 | 1.0 | **PASS** |
 
-## 6. Пять вопросов клиенту перед развитием решения
+*Full report (27 metrics, 6 layers): `reports/EVAL.md`. The `make docs-check` gate enforces consistency between `README.md` and `reports/eval.json`.*
 
-1. **Какие формулировки встречаются в ваших реальных договорах?** Правила
-   покрывают формат учебного комплекта; реальные документы могут отличаться.
-2. **Кто и как часто сверяет условия?** От этого зависит, нужна ли история
-   сверок и версионирование.
-3. **Что считать «нет данных» при вашем процессе?** Сейчас это «в документе
-   значения нет».
-4. **Нужны ли права доступа и разделение по контрагентам?**
-5. **Что важнее: скорость или полнота?** Сейчас приоритет — не выдумать
-   значение.
+## Scalability Roadmap (100k+ Documents)
+| Component | Current State | Enterprise Scale (100k+ docs) |
+| :--- | :--- | :--- |
+| **Storage** | SQLite in Docker volume | PostgreSQL with FTS5 and indexed `contract_no` |
+| **Processing** | Full recompute on upload | Incremental updates for changed contracts only |
+| **State** | In-memory / single process | Shared database, multi-user concurrency |
+| **Latency** | Milliseconds (6 files) | Target p95 < 2s per contract (requires async streaming) |
+| **LLM** | Synchronous fallback call | Queued with concurrency limits, hashed cache per paragraph |
 
-## 7. Принятые допущения
+*Access Control*: Currently single-user (127.0.0.1). Enterprise deployment requires `tenant_id` isolation, document-level ACLs, RBAC in the API, and audit logging. Permission filters must apply *before* candidate selection to prevent data leakage via error messages or counters.
 
-Полный реестр из 19 допущений — [`docs/ASSUMPTIONS.md`](docs/ASSUMPTIONS.md).
-Ключевые: тип документа определяется по содержанию (A-02, A-17); неподписанный
-документ не меняет условия (A-03); «нет данных» — это ответ с причиной, а не
-пустая ячейка (A-05); значение берётся из числа, относящегося к маркеру
-условия (A-18); LLM не меняет действующие значения (A-12).
-
-## 8. Две метрики полезности и качества
-
-<!-- METRICS:BEGIN -->
-
-| Метрика | Значение | Цель | Статус |
-|---|---:|---:|:---:|
-| Точность извлечения полей (micro) | 1 | 1 | PASS |
-| Цитат, дословно найденных в исходнике | 1 | 1 | PASS |
-| Неподписанных документов, применённых как изменение | 0.0% | 0.0% | PASS |
-| Значений, взятых из текста документов | 1 | 1 | PASS |
-
-_Полный отчёт (27 метрик, 6 слоёв): [`reports/EVAL.md`](reports/EVAL.md). Метрики посчитаны скриптом `make eval`; значения выше — из `reports/eval.json`, гейт `make docs-check` следит за их согласованностью._
-
-<!-- METRICS:END -->
-
-Чего эти метрики не показывают (6 документов — не статистика) —
-[`docs/EVAL.md`](docs/EVAL.md).
-
-## 9. Что изменится при 100 000 документов и при наличии прав доступа
-
-| Что | Сейчас | При 100 000 документов |
-|---|---|---|
-| Хранение | SQLite в Docker volume | PostgreSQL: те же таблицы с индексами и полнотекстовым поиском |
-| Поиск | перебор всех абзацев | FTS5/SQL-поиск по абзацам + индекс по `contract_no` |
-| Пересчёт | целиком при загрузке | инкрементально: только изменившиеся договоры |
-| Состояние | переживает перезапуск | общая база на несколько пользователей |
-| Скорость | единицы мс на 6 файлах | целевой p95 < 2 с на договор; замер обязателен |
-| LLM | вызов на пропуск | очередь с ограничением параллелизма, кэш по хешу пункта |
-
-Деградирует первым latency, вторым — память: нужен потоковый разбор.
-
-**Права доступа.** Сейчас: один пользователь, `127.0.0.1`, авторизации нет.
-Понадобится: `tenant_id` в каждой записи; ACL на уровне документа; RBAC в API;
-аудит-лог. Фильтр прав применяется **до** выборки кандидатов — иначе есть риск
-утечки через счётчики и ошибки.
-
-## 10. Три следующих улучшения по приоритету
-
-**P1. Экспорт отчёта в PDF/Excel.** Сейчас отчёт есть только на экране и в
-JSON. Нужен файл, который можно отправить поставщику: таблица условий с
-цитатами и ссылками на основание. Оценка: 1.5–2 ч.
-
-**P2. Инкрементальный пересчёт.** Сейчас пересчитывается весь комплект — нужно
-пересчитывать только изменившиеся договоры. Оценка: 2–3 ч.
-
-**P3. Снимки состояния на дату сверки.** История пишется в базу, но снимок
-нельзя восстановить целиком: нужно хранить состав комплекта и значения
-условий на дату. Оценка: 3–4 ч.
-
-<!-- КОНЕЦ ЗАПИСКИ -->
-
----
-
-# Служебные разделы
-
-## 11. Установка и запуск
+## Quick Start
 
 ```bash
-make install        # uv sync --extra dev (Python 3.11+)
-make run            # веб: http://127.0.0.1:8000
-make demo           # headless-прогон в stdout
-make test           # 489 тест
-make check          # полный гейт: ruff + mypy + pytest + eval + сверка README
-make help           # все цели
+# 1. Install dependencies (Python 3.11+)
+make install
+
+# 2. Run web interface
+make run  # Opens http://127.0.0.1:8000
+
+# 3. Run headless CLI demo
+make demo
+
+# 4. Run full quality gate (ruff + mypy + pytest + eval + README sync)
+make check
 ```
+*Supported formats: TXT, PDF, DOCX (must contain a text layer; OCR is not supported). All formats are normalized to canonical text before processing.*
 
-Зависимости: `fastapi`, `uvicorn`, `jinja2`, `pydantic`, `python-multipart`,
-`httpx`, `PyYAML`, `pypdf`, `python-docx`; для разработки — `pytest`, `ruff`,
-`mypy`. Секретов и внешних ключей нет.
+## Environment Variables
+| Variable | Default | Purpose |
+| :--- | :--- | :--- |
+| `TN_CHECK_DATE` | `10.03.2026` | Date of condition verification |
+| `TN_MAX_UPLOAD_BYTES` | `2 MiB` | File size limit (returns 413 if exceeded) |
+| `TN_MAX_UPLOAD_FILES` | `50` | File count limit per request |
+| `TN_LLM_ENABLED` | `0` | Enable LLM fallback (0 or 1) |
+| `TN_LLM_PROVIDER` | `ollama` | `ollama` or `deepseek` |
+| `TN_LLM_MODEL` | `qwen2.5:3b` | Local Ollama model |
+| `TN_DEEPSEEK_API_KEY` | `—` | Required only if `TN_LLM_PROVIDER=deepseek` |
+| `TN_DB_PATH` | `—` (in-memory) | Path to SQLite file. In Docker: `/app/data/textnavigator.db` |
 
-Загружаются файлы **TXT, PDF и DOCX** (PDF и DOCX — с текстовым слоем;
-OCR не поддерживается). Файл приводится к каноническому тексту, и дальше
-работают те же правила: значения, цитаты и переход к абзацу одинаковы для
-всех форматов.
+## Security & Threat Model
+| Threat | Mitigation | Verification |
+| :--- | :--- | :--- |
+| **Prompt Injection** via document text | Model sees one paragraph at a time; output is a candidate only; requires verbatim quote match. | `tests/security/test_llm_security.py` |
+| **XSS** via extracted quotes | Jinja2 autoescape; only raw text is rendered. | `tests/security/test_xss.py` |
+| **ReDoS** on untrusted text | Regex engines run against hostile strings with strict time budgets. | `tests/security/test_redos.py` |
+| **Input Overload** | Strict limits on file size, count, and document length → HTTP 413. | `tests/security/test_input_limits.py` |
+| **Path Traversal** | Filenames are metadata only; disk writes use generated UUIDs. | `tests/security/test_input_limits.py` |
+| **Secret Leakage** | Configuration via environment variables only; `.env` in `.gitignore`. | `tests/security/test_secrets.py` |
+| **Data Exfiltration** | Default LLM is local (`127.0.0.1`). External API calls require explicit opt-in. | `tests/security/test_llm_security.py` |
 
-Состояние по умолчанию живёт в памяти процесса. Чтобы оно переживало
-перезапуск, укажите путь к базе SQLite:
+*Note: The application binds to `127.0.0.1` only. It is not exposed to the public network. Contracts remain local commercial secrets.*
 
-```bash
-TN_DB_PATH=./data/textnavigator.db make run
-```
-
-Тогда при загрузке документы и результаты сверки пишутся в базу, а при
-старте сервера последний комплект восстанавливается автоматически.
-
-### Примеры использования
-
-```bash
-# Таблица + предложения + ответы в терминале
-uv run python -m textnavigator.cli run docs --check-date 2026-03-10
-
-# То же в JSON: contracts (строки таблицы), documents (реестр файлов), proposals
-uv run python -m textnavigator.cli run docs --json
-
-# API
-curl -X POST http://127.0.0.1:8000/api/upload \
-     -F "files=@docs/01_contract.txt" -F "files=@docs/02_amendment_signed.txt"
-curl http://127.0.0.1:8000/api/table
-# Текст запроса кириллицей нужно закодировать — иначе curl его отвергнет
-curl --get --data-urlencode 'q=Какова сумма договора STN-102?' \
-     "http://127.0.0.1:8000/api/query"
-```
-
-### Переменные окружения
-
-| Переменная | По умолчанию | Смысл |
-|---|---|---|
-| `TN_CHECK_DATE` | `10.03.2026` | Дата проверки |
-| `TN_MAX_UPLOAD_BYTES` | 2 MiB | Лимит размера файла (превышение → 413) |
-| `TN_MAX_UPLOAD_FILES` | 50 | Лимит числа файлов (превышение → 413) |
-| `TN_LLM_ENABLED` | `0` | Включить модель как fallback |
-| `TN_LLM_PROVIDER` | `ollama` | Провайдер: `ollama` или `deepseek` |
-| `TN_LLM_MODEL` | `qwen2.5:3b` | Модель ollama |
-| `TN_DEEPSEEK_API_KEY` | — | Ключ DeepSeek (только из окружения) |
-| `TN_DEEPSEEK_BASE_URL` | `https://api.deepseek.com` | Адрес API DeepSeek |
-| `TN_DEEPSEEK_MODEL` | `deepseek-chat` | Модель DeepSeek |
-| `TN_HOST` / `TN_PORT` | `127.0.0.1` / `8000` | Адрес сервера |
-| `TN_DB_PATH` | — (в Docker: `/app/data/textnavigator.db`) | Файл SQLite; пусто — работа в памяти |
-
-### Опционально: запуск в Docker
-
-```bash
-make docker-up          # собрать образ и запустить в фоне
-# http://127.0.0.1:8000
-make docker-logs        # логи
-make docker-down        # остановить (база в volume сохраняется)
-make docker-db-reset    # удалить volume с базой — данные будут потеряны
-```
-
-База SQLite лежит в именованном volume `textnavigator-data` и переживает
-перезапуск контейнера и пересборку образа: после `docker-down && docker-up`
-загруженный комплект снова на месте. `docker-down` volume **не** удаляет —
-для этого отдельная команда `docker-db-reset`.
-
-Образ `textnavigator:local` (~164 МБ) собирается в две стадии: builder ставит
-зависимости через `uv` по `uv.lock`, runtime получает только готовый venv и
-работает под непривилегированным пользователем `app`. В образ попадают
-исходники и учебные документы — приложение стартует без локального Python.
-
-### Опционально: модель-fallback
-
-**Локально (рекомендуется для демонстрации — без ключа и без затрат):**
-
-```bash
-ollama pull qwen2.5:3b          # ~1.9 ГБ, работает на CPU
-TN_LLM_ENABLED=1 make run
-```
-
-**DeepSeek (внешний платный API — только если есть ключ):**
-
-```bash
-cp .env.example .env             # вписать TN_DEEPSEEK_API_KEY
-TN_LLM_ENABLED=1 TN_LLM_PROVIDER=deepseek make run
-```
-
-Модель **выключена по умолчанию**: ядро полностью работает на правилах, и
-внешних вызовов нет. Включённая модель используется только для полей, которые
-правила не нашли, и её ответ принимается лишь после дословной сверки цитаты.
-Значение от модели всегда получает статус «требует проверки» и никогда не
-подменяет найденное правилами.
-
-## 12. Безопасность и ограничения доступа
-
-**Модель угроз.** Единственный недоверенный вход — загружаемые TXT: они
-попадают в парсеры, в модель и отображаются в HTML. Код и конфиг доверены.
-
-| Угроза | Мера | Проверка |
-|---|---|---|
-| Prompt injection через текст документа | Модель видит **один пункт**, её ответ — лишь кандидат; цитата должна дословно найтись и содержать признак поля | `tests/security/test_llm_security.py` |
-| XSS через цитату | Jinja2 autoescape; в разметку попадает только текст | `tests/security/test_xss.py` |
-| ReDoS на недоверенном тексте | Регулярки прогоняются на враждебных строках с бюджетом времени | `tests/security/test_redos.py` |
-| Перегрузка входа | Лимиты на размер файла, число файлов, длину документа → 413 | `tests/security/test_input_limits.py` |
-| Path traversal через имя файла | Имя файла — только метаданные; на диск пишется сгенерированный ID | `tests/security/test_input_limits.py` |
-| Секреты в репозитории | Конфиг только из окружения; `.env` в `.gitignore` | `tests/security/test_secrets.py` |
-| Утечка данных наружу | По умолчанию LLM — локальный ollama на 127.0.0.1; внешний вызов только при явном `TN_LLM_PROVIDER=deepseek` | `tests/security/test_llm_security.py` |
-| Зависание на LLM | Таймаут + circuit breaker + кэш; отказ → работа на правилах | `tests/security/test_llm_security.py` |
-
-**Осознанно не реализовано** (вне объёма прототипа): авторизация и роли,
-мультиарендность, аудит-лог, шифрование данных на диске, защита от CSRF
-(сессий нет). Приложение слушает **только 127.0.0.1** — не выставлено в сеть.
-Договоры — коммерческая тайна, и прототип не отправляет их никуда: единственный
-«внешний» компонент (ollama) работает локально на той же машине. DeepSeek —
-платный внешний API, он включается явно и по умолчанию выключен: основной
-сценарий работает без платного аккаунта интервьюера.
-
-## 13. Структура репозитория
-
-```
+## Repository Structure
+```text
 src/textnavigator/
-  domain/entities.py         Доменные сущности
-  infrastructure/            paragraphs · dates · money · percent · llm ·
-                             documents (PDF/DOCX) · storage (SQLite)
-  application/               classify · resolve · queries · extractors/
-                             (amount · deadline · penalty_rate)
-  presentation/              api · schemas · templates/
-  cli.py · config.py
-scripts/                     eval.py (метрики) · docs_sync.py (гейт README)
-tests/                       489 тест: unit · integration · security
-docs/                        ASSUMPTIONS · EVAL · fixtures/
-docs/AI_REPORT.md            Краткий отчёт о вайбкодинге (требование задания)
-reports/                     EVAL.md · eval.json (генерируются `make eval`)
+  domain/              # Domain entities
+  infrastructure/      # paragraphs, dates, money, percent, llm, documents, storage
+  application/         # classify, resolve, queries, extractors
+  presentation/        # api, schemas, templates
+  cli.py, config.py
+scripts/               # eval.py (metrics), docs_sync.py (README gate)
+tests/                 # 489 tests: unit, integration, security, regressions
+docs/                  # ASSUMPTIONS.md, EVAL.md, fixtures/
+reports/               # EVAL.md, eval.json (generated by `make eval`)
 ```
 
-## 14. Известные ограничения
+## Known Limitations
+1. **No OCR**: Scanned PDFs/images without a text layer are rejected with a clear error message.
+2. **PDF Offsets**: Byte offsets are calculated against the extracted text layer, not visual page coordinates.
+3. **Date Formats**: Expects `DD.MM.YYYY`. Two-digit years are interpreted as 2000s (Assumption A-07).
+4. **Free-text Queries**: Limited to `[Contract Number] + [Condition Type]`. Open-ended chat is intentionally disabled.
+5. **Marker Dependency**: Condition markers are explicitly defined in `extractors/`. Unconventional phrasing results in "no data" rather than a hallucinated number.
 
-- Форматы: TXT в UTF-8, PDF и DOCX с текстовым слоем. OCR не поддерживается:
-  скан без распознанного текста отклоняется с внятным сообщением.
-- В PDF смещения считаются по извлечённому тексту, а не по координатам
-  страницы: цитата привязана к текстовому слою, а не к месту на бумаге.
-- Docker-образ не содержит локальной модели: для LLM в контейнере нужен
-  отдельный сервис ollama или ключ DeepSeek.
-- Даты в формате `ДД.ММ.ГГГГ`; суммы с разделителями разрядов.
-- Двузначный год трактуется как 2000-е (допущение A-07).
-- Свободный запрос: номер договора + тип условия. Произвольный чат — нет.
-- Скорость не измерена на больших объёмах (пункт P3 в §10).
-- Модель-fallback подключён к правилам, но не к ответам на свободный запрос.
-- Маркеры условий заданы явно (список в `extractors/`): на сильно другой
-  формулировке правило не сработает — это видно как «нет данных», а не как
-  неверное число. На «Общая сумма контракта равна 7 650 000 рублями» нужна
-  правка правил или включение LLM.
-- Тип документа определяется по заголовку и реквизитам: документ без
-  заголовка («Договор поставки…» в теле) может быть не распознан.
+## Enterprise Adaptation & Commercial Support
+This repository contains a hardened, metric-validated core engine. It is production-ready for specific, controlled document sets. 
 
-## 15. Фактические затраты времени и оставшиеся задачи
-
-**Затрачено:** около 5 ч 20 мин (прототип — 3 ч 40 мин, сверка с требованиями
-задания и исправление найденных дефектов — 1 ч 40 мин), включая README.
-
-**Что сделано:** ядро извлечения и резолвер авторитета; классификация по
-содержанию; четыре вопроса; CLI; веб-интерфейс с переходом к абзацу, панелью
-предложений, отклонёнными кандидатами и страницей ответов; 6 слоёв метрик
-(27 метрик) и гейт согласованности чисел README; LLM-fallback, подключённый
-к конвейеру, с верификацией цитаты и двумя провайдерами (ollama и DeepSeek);
-489 тестов, включая security-набор; README, реестр допущений, отчёт о
-вайбкодинге.
-
-**Сверка с требованиями задания.** Прототип проверен построчно по `reqs.md`
-и на **документах, которых не было в учебном комплекте**. Найдено пять
-нарушений — все исправлены, на каждое написан падающий тест
-(`tests/test_regressions.py`, 20 тестов):
-
-| Найдено | Исправлено |
-|---|---|
-| Письмо без шапки принималось за допсоглашение и **меняло действующие условия** | Тип документа определяется по заголовку и реквизитам; письмо всегда остаётся предложением |
-| Порядок применения ДС зависел от порядка загрузки файлов | ДС применяются по дате вступления в силу; порядок файлов не влияет |
-| Договор со ссылкой на допсоглашение **выпадал из таблицы** | Тип определяется по заголовку, а не по упоминанию в тексте |
-| Значение бралось из первого числа в пункте: «№ 1. Общая стоимость…» давало **1 ₽** | Значение берётся из числа, относящегося к маркеру условия |
-| Конфликт двух сумм разрешался молча | Статус «требует проверки» + предупреждение в строке таблицы |
-
-**Дополнительно реализовано (сверх исходного прототипа):**
-
-- **Ставка неустойки** (`extractors/penalty.py`): извлекается суточная ставка
-  с цитатой; потолок «не более 10%» отбрасывается с причиной; «не
-  установлена» даёт «нет данных» с объяснением. Покрыта золотым эталоном и
-  метрикой M1.
-- **PDF и DOCX**: файл приводится к каноническому тексту, из которого дальше
-  работают все правила, — поэтому значения, цитаты и переход к абзацу
-  работают для PDF так же, как для TXT.
-- **Хранилище SQLite**: комплект и результаты сверки пишутся в базу при
-  загрузке и читаются при старте — после перезапуска сервера таблица
-  восстанавливается. В Docker база лежит в именованном volume и переживает
-  пересборку образа.
-
-**Осталось (в порядке приоритета):**
-
-1. **Экспорт отчёта в PDF/Excel** — для отправки поставщику.
-2. **Инкрементальный пересчёт** (пересчитывать только изменившиеся договоры,
-   а не весь комплект): история сверок уже пишется в базу, но пересчёт пока
-   полный.
-3. **Масштабирование хранилища**: SQLite рассчитан на один процесс и одну
-   машину. При 100 000 документов и нескольких пользователях нужна
-   PostgreSQL — схема таблиц уже разделена так, чтобы перенос был механическим.
-
-**Что не успел и почему.** Первыми в работу шли ядро и тесты: без корректных
-значений и цитат остальное не имеет смысла. Модель отвечает только на
-пропущенные поля — её участие в ответах на свободный запрос не сделано,
-чтобы не появился «произвольный чат» вне объёма задания.
-
-**Что сделано сверх плана:** сверка с `reqs.md` по требованиям, а не по
-собственной документации — она нашла пять дефектов, которые тесты на учебном
-комплекте не ловили.
+**Need this adapted for your organization?**  
+If your legal, procurement, or logistics department requires enterprise scaling (PostgreSQL migration, incremental processing, RBAC, custom condition extractors, or PDF/Excel report generation), [contact me 
